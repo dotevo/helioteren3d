@@ -1,0 +1,1002 @@
+import {
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  Eye,
+  Globe,
+  Grid,
+  Layers,
+  MapPin,
+  Mountain,
+  Move,
+  Plus,
+  Sun,
+  Trash2,
+} from 'lucide-react';
+import type { TranslationDict } from '../i18n/translations';
+import type {
+  BasemapStyle,
+  GroundAlbedoMode,
+  Locale,
+  LocationPreset,
+  SolarOverlayMode,
+  SolarPanelArray,
+  SolarPanelType,
+  TerrainDataset,
+  TerrainResolutionOption,
+  WorkspaceMode,
+} from '../types/solar';
+import type { TerrainDownloadEstimate } from '../utils/terrainLoader';
+import { LOCATION_PRESETS } from './TopSolarBar';
+
+export interface PvDraftSettings {
+  name: string;
+  heightAboveGroundM: number;
+  tiltDeg: number;
+  azimuthDeg: number;
+  powerKwp: number;
+  panelRows: number;
+  panelCols: number;
+  panelType: SolarPanelType;
+  groundAlbedoMode: GroundAlbedoMode;
+}
+
+interface MapControlsPanelProps {
+  collapsed: boolean;
+  onToggleCollapsed: () => void;
+  locale: Locale;
+  onChangeLocale: (locale: Locale) => void;
+  t: TranslationDict;
+  workspaceMode: WorkspaceMode;
+  onChangeWorkspaceMode: (mode: WorkspaceMode) => void;
+  currentZoom: number;
+  minAnalysisZoom: number;
+  activePlaceLabel: string;
+  onSelectPreset: (preset: LocationPreset) => void;
+  downloadEstimate: TerrainDownloadEstimate;
+  basemapStyle: BasemapStyle;
+  onChangeBasemap: (style: BasemapStyle) => void;
+  viewMode3D: boolean;
+  onToggleViewMode3D: (is3D: boolean) => void;
+  verticalExaggeration: number;
+  onChangeVertExag: (val: number) => void;
+  resolutionMeters: TerrainResolutionOption;
+  onChangeResolution: (res: TerrainResolutionOption) => void;
+  terrain: TerrainDataset | null;
+  isDownloading: boolean;
+  downloadProgress: { loaded: number; total: number };
+  downloadError: string | null;
+  onDownloadTerrain: () => void;
+  onZoomToMinAnalysis: () => void;
+  solarOverlayMode: SolarOverlayMode;
+  onChangeSolarOverlay: (mode: SolarOverlayMode) => void;
+  showElevationPoints: boolean;
+  onToggleElevationPoints: () => void;
+  showLiveShadow: boolean;
+  onToggleLiveShadow: () => void;
+  showCalcGrid: boolean;
+  onToggleCalcGrid: () => void;
+  overlayOpacity: number;
+  onChangeOverlayOpacity: (val: number) => void;
+  annualBakeProgress: { active: boolean; step: number; total: number };
+
+  // PV Builder Props
+  pvArrays: SolarPanelArray[];
+  selectedArrayId: string | null;
+  movingArrayId: string | null;
+  isPlacingPv: boolean;
+  pvDraft: PvDraftSettings;
+  onTogglePlaceGhost: () => void;
+  onUpdatePvDraft: (patch: Partial<PvDraftSettings>) => void;
+  onUpdateSelectedArray: (patch: Partial<SolarPanelArray>) => void;
+  onSelectArray: (id: string | null) => void;
+  onAddArrayAtCenter: () => void;
+  onToggleMoveArray: (id: string) => void;
+  onDeleteArray: (id: string) => void;
+  onPvAdjustStart?: () => void;
+  onPvAdjustEnd?: () => void;
+  onPvSnapshotForStep?: (onlyIfEmpty?: boolean) => void;
+}
+
+const LOCALES: Array<{ id: Locale; label: string; title: string }> = [
+  { id: 'pl', label: 'PL', title: 'Polski' },
+  { id: 'en', label: 'EN', title: 'English' },
+  { id: 'eo', label: 'EO', title: 'Esperanto' },
+];
+
+export function MapControlsPanel({
+  collapsed,
+  onToggleCollapsed,
+  locale,
+  onChangeLocale,
+  t,
+  workspaceMode,
+  onChangeWorkspaceMode,
+  currentZoom,
+  minAnalysisZoom,
+  activePlaceLabel,
+  onSelectPreset,
+  downloadEstimate,
+  basemapStyle,
+  onChangeBasemap,
+  viewMode3D,
+  onToggleViewMode3D,
+  verticalExaggeration,
+  onChangeVertExag,
+  resolutionMeters,
+  onChangeResolution,
+  terrain,
+  isDownloading,
+  downloadProgress,
+  downloadError,
+  onDownloadTerrain,
+  onZoomToMinAnalysis,
+  solarOverlayMode,
+  onChangeSolarOverlay,
+  showElevationPoints,
+  onToggleElevationPoints,
+  showLiveShadow,
+  onToggleLiveShadow,
+  showCalcGrid,
+  onToggleCalcGrid,
+  overlayOpacity,
+  onChangeOverlayOpacity,
+  annualBakeProgress,
+  pvArrays,
+  selectedArrayId,
+  movingArrayId,
+  isPlacingPv,
+  pvDraft,
+  onTogglePlaceGhost,
+  onUpdatePvDraft,
+  onUpdateSelectedArray,
+  onSelectArray,
+  onAddArrayAtCenter,
+  onToggleMoveArray,
+  onDeleteArray,
+  onPvAdjustStart,
+  onPvAdjustEnd,
+  onPvSnapshotForStep,
+}: MapControlsPanelProps) {
+  const zoomReady = currentZoom >= minAnalysisZoom;
+  const selectedArray = selectedArrayId
+    ? pvArrays.find((a) => a.id === selectedArrayId) ?? null
+    : null;
+
+  const activePvParams = selectedArray ?? pvDraft;
+  const handlePvParamChange = (patch: Partial<PvDraftSettings>) => {
+    if (selectedArray) {
+      onUpdateSelectedArray(patch);
+    } else {
+      onUpdatePvDraft(patch);
+    }
+  };
+
+  if (collapsed) {
+    return (
+      <div className="absolute left-4 top-4 z-20 flex flex-col gap-2">
+        <button
+          type="button"
+          onClick={onToggleCollapsed}
+          className="h-10 px-3 bg-white border border-slate-200 rounded-xl shadow-sm flex items-center gap-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 transition-colors"
+        >
+          <Layers className="w-4 h-4 text-sky-600" />
+          <span>{t.expandPanel}</span>
+          <ChevronRight className="w-4 h-4 text-slate-400" />
+        </button>
+
+        {/* Side Language Selector always accessible when sidebar is collapsed */}
+        <div
+          className="bg-white border border-slate-200 rounded-xl p-1 shadow-sm flex items-center gap-0.5 self-start"
+          title={t.languageLabel}
+        >
+          <Globe className="w-3.5 h-3.5 text-slate-400 mx-1.5" />
+          {LOCALES.map((loc) => (
+            <button
+              key={loc.id}
+              type="button"
+              title={loc.title}
+              onClick={() => onChangeLocale(loc.id)}
+              className={`px-2 py-1 text-[11px] font-mono font-semibold rounded-lg transition-colors ${
+                locale === loc.id
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              {loc.label}
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  const basemapOptions: Array<{ id: BasemapStyle; label: string }> = [
+    { id: 'osm', label: t.basemapOptions.osm },
+    { id: 'osm_mono', label: t.basemapOptions.osm_mono },
+    { id: 'topo', label: t.basemapOptions.topo },
+    { id: 'satellite', label: t.basemapOptions.satellite },
+  ];
+
+  const resolutionOptions: Array<{ value: TerrainResolutionOption; label: string; hint: string }> = [
+    { value: 25, label: '25 m', hint: t.resHints.r25 },
+    { value: 50, label: '50 m', hint: t.resHints.r50 },
+    { value: 100, label: '100 m', hint: t.resHints.r100 },
+    { value: 200, label: '200 m', hint: t.resHints.r200 },
+  ];
+
+  const quickAzimuths = [
+    { label: t.pvQuickDirs.E, deg: 90 },
+    { label: t.pvQuickDirs.SE, deg: 135 },
+    { label: t.pvQuickDirs.S, deg: 180 },
+    { label: t.pvQuickDirs.SW, deg: 225 },
+    { label: t.pvQuickDirs.W, deg: 270 },
+  ];
+
+  return (
+    <aside className="absolute left-4 top-4 bottom-16 z-20 w-[356px] max-w-[calc(100vw-2rem)] bg-white border border-slate-200 rounded-xl shadow-sm flex flex-col overflow-hidden">
+      {/* Header with Mode Tabs & Dedicated Language Switcher */}
+      <div className="px-3.5 py-2.5 border-b border-slate-200 space-y-2 shrink-0">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0 pt-0.5">
+            <Mountain className="w-4 h-4 text-sky-600 shrink-0" />
+            <h2 className="text-sm font-semibold text-slate-900 leading-snug">{t.panelTitle}</h2>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="text-xs font-mono text-slate-500 tabular-nums">
+              Z {currentZoom.toFixed(1)}
+            </span>
+            <button
+              type="button"
+              onClick={onToggleCollapsed}
+              title={t.collapsePanel}
+              className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Full-Width Workspace Mode Switcher */}
+        <div className="grid grid-cols-2 gap-1 p-0.5 bg-slate-100 rounded-lg">
+          <button
+            type="button"
+            onClick={() => onChangeWorkspaceMode('inspect')}
+            className={`px-2 py-1.5 text-[11px] font-semibold rounded-md transition-colors text-center leading-tight ${
+              workspaceMode === 'inspect'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            {t.modeInspect}
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeWorkspaceMode('build_pv')}
+            className={`px-2 py-1.5 text-[11px] font-semibold rounded-md transition-colors text-center leading-tight ${
+              workspaceMode === 'build_pv'
+                ? 'bg-amber-500 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            {t.modeBuildPv}
+          </button>
+        </div>
+
+        {/* Language Selector Row */}
+        <div className="flex items-center justify-between gap-2 pt-0.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
+            <Globe className="w-3.5 h-3.5 text-slate-400" />
+            <span>{t.languageLabel}</span>
+          </div>
+          <div
+            className="flex items-center bg-slate-100 p-0.5 rounded-lg shrink-0"
+            title={t.languageLabel}
+          >
+            {LOCALES.map((loc) => (
+              <button
+                key={loc.id}
+                type="button"
+                title={loc.title}
+                onClick={() => onChangeLocale(loc.id)}
+                className={`px-2 py-0.5 text-[10px] font-mono font-semibold rounded-md transition-colors ${
+                  locale === loc.id
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                {loc.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Scrollable Body */}
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
+        {/* PV Builder Section (Shown prominently when in build_pv mode, or when arrays exist) */}
+        {workspaceMode === 'build_pv' && (
+          <>
+            <section className="space-y-2.5 bg-amber-50/55 border border-amber-200 rounded-xl p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-amber-950">{t.pvBuilderTitle}</span>
+              </div>
+
+              {/* Sims-style Ghost Placement Trigger */}
+              <div className="grid grid-cols-1 gap-1.5">
+                <button
+                  type="button"
+                  onClick={onTogglePlaceGhost}
+                  className={`w-full min-h-8 py-1.5 px-2.5 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 text-center leading-tight transition-colors ${
+                    isPlacingPv
+                      ? 'bg-slate-900 text-white hover:bg-slate-800'
+                      : 'bg-amber-600 hover:bg-amber-700 text-white'
+                  }`}
+                >
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                  <span>{isPlacingPv ? t.pvCancelGhostBtn : t.pvPlaceGhostBtn}</span>
+                </button>
+              </div>
+
+              <div className="text-[11px] text-amber-900/90 leading-snug">
+                {selectedArray ? t.pvGizmoHint : t.pvPlacementHint}
+              </div>
+
+              {/* Array Name & Power */}
+              <div className="grid grid-cols-2 gap-2">
+                <label className="space-y-1">
+                  <span className="text-[11px] text-slate-600 block">{t.pvArrayName}</span>
+                  <input
+                    type="text"
+                    value={activePvParams.name}
+                    onChange={(e) => handlePvParamChange({ name: e.target.value })}
+                    className="w-full h-7 px-2 text-xs bg-white border border-slate-200 rounded-md text-slate-900"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] text-slate-600 block">{t.pvPowerKwp}</span>
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="number"
+                      min={0.5}
+                      max={100}
+                      step={0.5}
+                      value={activePvParams.powerKwp}
+                      onFocus={() => selectedArray && onPvSnapshotForStep?.(true)}
+                      onChange={(e) =>
+                        handlePvParamChange({
+                          powerKwp: Math.max(0.5, Math.min(100, Number(e.target.value) || 1)),
+                        })
+                      }
+                      className="w-full h-7 px-2 text-xs font-mono bg-white border border-slate-200 rounded-md text-slate-900 tabular-nums"
+                    />
+                    <span className="text-[10px] font-mono text-slate-500">kWp</span>
+                  </div>
+                </label>
+              </div>
+
+              {/* Panel Technology Type (Monofacial / Bifacial / HJT) */}
+              <div className="space-y-1">
+                <span className="text-[11px] text-slate-600 block">{t.pvPanelTypeLabel}</span>
+                <div className="grid grid-cols-3 gap-1">
+                  {(['monofacial', 'bifacial', 'bifacial_hjt'] as const).map((pt) => {
+                    const isActive = (activePvParams.panelType ?? 'monofacial') === pt;
+                    return (
+                      <button
+                        key={pt}
+                        type="button"
+                        onClick={() => {
+                          if (selectedArray) onPvSnapshotForStep?.(false);
+                          handlePvParamChange({ panelType: pt });
+                        }}
+                        className={`px-1.5 py-1.5 text-[10px] font-semibold rounded-md border text-center leading-tight transition-colors ${
+                          isActive
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        {t.pvPanelTypes[pt]}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Ground Surface Albedo (shown when bifacial panel type is selected) */}
+              {(activePvParams.panelType ?? 'monofacial') !== 'monofacial' && (
+                <div className="space-y-1">
+                  <span className="text-[11px] text-slate-600 block">{t.pvGroundAlbedoLabel}</span>
+                  <div className="grid grid-cols-2 gap-1">
+                    {(['auto', 'grass', 'gravel', 'snow'] as const).map((alb) => {
+                      const isActive = (activePvParams.groundAlbedoMode ?? 'auto') === alb;
+                      return (
+                        <button
+                          key={alb}
+                          type="button"
+                          onClick={() => {
+                            if (selectedArray) onPvSnapshotForStep?.(false);
+                            handlePvParamChange({ groundAlbedoMode: alb });
+                          }}
+                          className={`px-2 py-1 text-[10px] font-medium rounded-md border text-center leading-tight transition-colors ${
+                            isActive
+                              ? 'bg-sky-700 text-white border-sky-700'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          {t.pvAlbedoModes[alb]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Mounting Height */}
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-slate-600">{t.pvHeightM}</span>
+                  <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                    +{activePvParams.heightAboveGroundM.toFixed(1)} m
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={30}
+                  step={0.5}
+                  value={activePvParams.heightAboveGroundM}
+                  onPointerDown={() => selectedArray && onPvAdjustStart?.()}
+                  onPointerUp={() => selectedArray && onPvAdjustEnd?.()}
+                  onPointerCancel={() => selectedArray && onPvAdjustEnd?.()}
+                  onChange={(e) =>
+                    handlePvParamChange({ heightAboveGroundM: Number(e.target.value) })
+                  }
+                  className="solar-range w-full"
+                />
+              </div>
+
+              {/* Tilt Angle (0 to 90 deg for vertical bifacial fences) */}
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-slate-600">{t.pvTiltDeg}</span>
+                  <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                    {Math.round(activePvParams.tiltDeg)}°
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={90}
+                  step={1}
+                  value={activePvParams.tiltDeg}
+                  onPointerDown={() => selectedArray && onPvAdjustStart?.()}
+                  onPointerUp={() => selectedArray && onPvAdjustEnd?.()}
+                  onPointerCancel={() => selectedArray && onPvAdjustEnd?.()}
+                  onChange={(e) => handlePvParamChange({ tiltDeg: Number(e.target.value) })}
+                  className="solar-range w-full"
+                />
+              </div>
+
+              {/* Azimuth / Compass Rotation */}
+              <div className="space-y-1.5">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-slate-600">{t.pvAzimuthDeg}</span>
+                  <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                    {Math.round(activePvParams.azimuthDeg)}°
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={355}
+                  step={5}
+                  value={activePvParams.azimuthDeg}
+                  onPointerDown={() => selectedArray && onPvAdjustStart?.()}
+                  onPointerUp={() => selectedArray && onPvAdjustEnd?.()}
+                  onPointerCancel={() => selectedArray && onPvAdjustEnd?.()}
+                  onChange={(e) => handlePvParamChange({ azimuthDeg: Number(e.target.value) })}
+                  className="solar-range w-full"
+                />
+                <div className="grid grid-cols-5 gap-1">
+                  {quickAzimuths.map((q) => (
+                    <button
+                      key={q.deg}
+                      type="button"
+                      onClick={() => {
+                        if (selectedArray) onPvSnapshotForStep?.(false);
+                        handlePvParamChange({ azimuthDeg: q.deg });
+                      }}
+                      className={`py-1 text-[10px] font-mono rounded border transition-colors ${
+                        Math.abs(activePvParams.azimuthDeg - q.deg) <= 3
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      {q.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Physical Rows x Cols footprint */}
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="text-slate-600">{t.pvLayoutRowsCols}</span>
+                <div className="flex items-center gap-1">
+                  <input
+                    type="number"
+                    min={1}
+                    max={8}
+                    value={activePvParams.panelRows}
+                    onFocus={() => selectedArray && onPvSnapshotForStep?.(true)}
+                    onChange={(e) =>
+                      handlePvParamChange({
+                        panelRows: Math.max(1, Math.min(8, Number(e.target.value) || 1)),
+                      })
+                    }
+                    className="w-11 h-6 px-1.5 text-xs font-mono text-center bg-white border border-slate-200 rounded"
+                  />
+                  <span className="text-slate-400">×</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={14}
+                    value={activePvParams.panelCols}
+                    onFocus={() => selectedArray && onPvSnapshotForStep?.(true)}
+                    onChange={(e) =>
+                      handlePvParamChange({
+                        panelCols: Math.max(1, Math.min(14, Number(e.target.value) || 1)),
+                      })
+                    }
+                    className="w-11 h-6 px-1.5 text-xs font-mono text-center bg-white border border-slate-200 rounded"
+                  />
+                </div>
+              </div>
+
+              {/* Actions */}
+              {!selectedArray ? (
+                <button
+                  type="button"
+                  disabled={!terrain}
+                  onClick={onAddArrayAtCenter}
+                  className="w-full min-h-8 py-1.5 px-3 bg-white hover:bg-slate-50 border border-slate-200 disabled:opacity-45 text-slate-800 text-[11px] font-semibold rounded-lg flex items-center justify-center gap-1.5 text-center leading-tight transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t.pvAddAtCenterBtn}</span>
+                </button>
+              ) : (
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onToggleMoveArray(selectedArray.id)}
+                    className={`min-h-8 py-1.5 px-2 text-[11px] font-semibold rounded-lg border flex items-center justify-center gap-1 text-center leading-tight transition-colors ${
+                      movingArrayId === selectedArray.id
+                        ? 'bg-sky-600 text-white border-sky-600'
+                        : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Move className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {movingArrayId === selectedArray.id ? t.pvCancelMoveBtn : t.pvMoveBtn}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteArray(selectedArray.id)}
+                    className="min-h-8 py-1.5 px-2 text-[11px] font-semibold rounded-lg border border-rose-200 bg-white text-rose-700 hover:bg-rose-50 flex items-center justify-center gap-1 text-center leading-tight transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>{t.pvDeleteBtn}</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Array List */}
+              <div className="pt-1 border-t border-amber-200/80 space-y-1">
+                <div className="text-[11px] font-semibold text-slate-700">
+                  {t.pvArraysListTitle} ({pvArrays.length})
+                </div>
+                {pvArrays.length === 0 ? (
+                  <p className="text-[11px] text-slate-500">{t.pvNoArraysYet}</p>
+                ) : (
+                  <div className="space-y-1 max-h-36 overflow-y-auto">
+                    {pvArrays.map((arr) => {
+                      const active = arr.id === selectedArrayId;
+                      return (
+                        <button
+                          key={arr.id}
+                          type="button"
+                          onClick={() => onSelectArray(arr.id)}
+                          className={`w-full text-left px-2 py-1.5 rounded-lg border text-[11px] flex items-center justify-between gap-2 transition-colors ${
+                            active
+                              ? 'bg-white border-slate-900 shadow-xs'
+                              : 'bg-white/75 border-slate-200 hover:bg-white'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className="w-2.5 h-2.5 rounded-xs shrink-0"
+                              style={{ backgroundColor: arr.color }}
+                            />
+                            <span className="font-semibold text-slate-800 break-words">
+                              {arr.name}
+                            </span>
+                          </div>
+                          <span className="font-mono text-[10px] text-slate-500 shrink-0 tabular-nums">
+                            {arr.powerKwp}kWp · {Math.round(arr.tiltDeg)}°/{Math.round(arr.azimuthDeg)}°
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </section>
+            <div className="h-px bg-slate-100" />
+          </>
+        )}
+
+        {/* 0. Active Location & Quick Mountain Presets */}
+        <section className="space-y-1.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold text-slate-700">{t.locationLabel}</span>
+            <span className="font-mono text-slate-600 truncate max-w-[165px]" title={activePlaceLabel}>
+              {activePlaceLabel}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-1">
+            {LOCATION_PRESETS.map((preset) => (
+              <button
+                key={preset.name}
+                type="button"
+                onClick={() => onSelectPreset(preset)}
+                className={`px-2 py-1 text-[11px] font-medium rounded-lg border text-left truncate transition-colors flex items-center gap-1 ${
+                  activePlaceLabel === preset.name
+                    ? 'bg-sky-50 border-sky-300 text-sky-900'
+                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-white'
+                }`}
+              >
+                <MapPin className="w-3 h-3 shrink-0 opacity-60" />
+                <span className="truncate">{preset.name}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <div className="h-px bg-slate-100" />
+
+        {/* 1. Basemap & 3D Camera */}
+        <section className="space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-700">{t.basemapAndCamera}</span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg">
+            <button
+              type="button"
+              onClick={() => onToggleViewMode3D(false)}
+              className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                !viewMode3D
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {t.topView2D}
+            </button>
+            <button
+              type="button"
+              onClick={() => onToggleViewMode3D(true)}
+              className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                viewMode3D
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {t.view3D}
+            </button>
+          </div>
+
+          <select
+            value={basemapStyle}
+            onChange={(e) => onChangeBasemap(e.target.value as BasemapStyle)}
+            aria-label={t.basemapAria}
+            className="w-full h-9 px-2.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-sky-500"
+          >
+            {basemapOptions.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.label}
+              </option>
+            ))}
+          </select>
+
+          {viewMode3D && (
+            <div className="flex items-center justify-between pt-1">
+              <span className="text-xs text-slate-600">{t.heightScale3D}</span>
+              <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-md">
+                {[1, 1.5, 2].map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => onChangeVertExag(v)}
+                    className={`px-2 py-0.5 text-[11px] font-mono rounded ${
+                      verticalExaggeration === v
+                        ? 'bg-white text-slate-900 font-semibold shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {v}×
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+
+        <div className="h-px bg-slate-100" />
+
+        {/* 2. Terrain DEM Download */}
+        <section className="space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-700">{t.demSectionTitle}</span>
+            <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+              {resolutionMeters}×{resolutionMeters} m
+            </span>
+          </div>
+
+          <div className="grid grid-cols-4 gap-1">
+            {resolutionOptions.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                title={opt.hint}
+                onClick={() => onChangeResolution(opt.value)}
+                className={`py-1.5 text-xs font-mono rounded-lg border transition-colors ${
+                  resolutionMeters === opt.value
+                    ? 'bg-slate-900 text-white border-slate-900 font-semibold'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 grid grid-cols-2 gap-y-1 gap-x-2 text-[11px]">
+            <div className="text-slate-500">{t.visibleArea}</div>
+            <div className="font-mono text-slate-800 text-right tabular-nums">
+              {downloadEstimate.widthKm.toFixed(1)}×{downloadEstimate.heightKm.toFixed(1)} km
+            </div>
+            <div className="text-slate-500">{t.dataToDownload}</div>
+            <div className="font-mono font-semibold text-slate-800 text-right tabular-nums">
+              {downloadEstimate.tileCount} {t.tilesUnit} (~{downloadEstimate.estimatedMb.toFixed(1)} MB)
+            </div>
+            <div className="text-slate-500">
+              {t.gridSquaresLabel} ({resolutionMeters} m)
+            </div>
+            <div className="font-mono text-slate-800 text-right tabular-nums">
+              {downloadEstimate.calcGridCols}×{downloadEstimate.calcGridRows} · DEM Z{downloadEstimate.demZoom}
+            </div>
+          </div>
+
+          {!zoomReady ? (
+            <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 space-y-2">
+              <p className="text-xs text-amber-900 leading-relaxed">
+                {t.zoomTooLowPrompt(currentZoom, minAnalysisZoom)}
+              </p>
+              <button
+                type="button"
+                onClick={onZoomToMinAnalysis}
+                className="w-full h-8 text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white rounded-md transition-colors"
+              >
+                {t.zoomToTargetBtn(minAnalysisZoom + 0.5)}
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={isDownloading}
+              onClick={onDownloadTerrain}
+              className="w-full h-9 px-3 bg-sky-600 hover:bg-sky-700 disabled:bg-sky-400 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-2 transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>
+                {isDownloading
+                  ? t.downloadingDem(downloadProgress.loaded, downloadProgress.total)
+                  : terrain
+                  ? t.redownloadTerrain
+                  : t.downloadTerrain}
+              </span>
+            </button>
+          )}
+
+          {downloadError && (
+            <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-2.5">
+              {downloadError}
+            </div>
+          )}
+
+          {terrain && (
+            <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 grid grid-cols-2 gap-y-1.5 gap-x-2 text-[11px]">
+              <div className="text-slate-500">{t.elevRange}</div>
+              <div className="font-mono font-semibold text-slate-800 text-right tabular-nums">
+                {Math.round(terrain.minElev)}–{Math.round(terrain.maxElev)} m
+              </div>
+              <div className="text-slate-500">{t.calcGrid}</div>
+              <div className="font-mono text-slate-800 text-right tabular-nums">
+                {terrain.cellSizeMeters} m · DEM Z{terrain.demZoom}
+              </div>
+              <div className="text-slate-500">{t.terrainSamples}</div>
+              <div className="font-mono text-slate-800 text-right tabular-nums">
+                {(terrain.sampleCount / 1000).toFixed(0)} {t.samplesUnitK}
+              </div>
+            </div>
+          )}
+        </section>
+
+        <div className="h-px bg-slate-100" />
+
+        {/* 3. GPU Overlay Layers */}
+        <section className="space-y-3">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-700">{t.gpuLayersTitle}</span>
+            {!terrain && <span className="text-[11px] text-slate-400">{t.requiresDem}</span>}
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-slate-700">
+              <Sun className="w-3.5 h-3.5 text-amber-500" />
+              <span>{t.solarHeatmapTitle}</span>
+            </div>
+            <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-lg">
+              {[
+                { id: 'none' as const, label: t.overlayNone },
+                { id: 'daily' as const, label: t.overlayDaily },
+                { id: 'annual' as const, label: t.overlayAnnual },
+              ].map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  disabled={!terrain}
+                  onClick={() => onChangeSolarOverlay(m.id)}
+                  className={`py-1.5 text-xs font-medium rounded-md transition-colors disabled:opacity-45 ${
+                    solarOverlayMode === m.id
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+
+            {annualBakeProgress.active ? (
+              <div className="text-[11px] font-mono text-sky-700 bg-sky-50 border border-sky-200 rounded-md px-2.5 py-1.5">
+                {t.bakingAnnualProgress(annualBakeProgress.step, annualBakeProgress.total)}
+              </div>
+            ) : terrain && solarOverlayMode !== 'none' ? (
+              <div className="text-[11px] font-mono text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md px-2.5 py-1">
+                {solarOverlayMode === 'daily' ? t.activeDailyBadge : t.activeAnnualBadge}
+              </div>
+            ) : null}
+
+            {terrain && solarOverlayMode !== 'none' && (
+              <div className="space-y-2 pt-1">
+                <div className="space-y-1">
+                  <div
+                    className="h-2.5 w-full rounded-full border border-slate-200"
+                    style={{
+                      background:
+                        'linear-gradient(90deg, #1d4ed8 0%, #06b6d4 25%, #22c55e 50%, #facc15 75%, #ef4444 100%)',
+                    }}
+                  />
+                  <div className="flex justify-between text-[10px] font-mono text-slate-500">
+                    <span>{solarOverlayMode === 'daily' ? t.dailyMinLabel : t.annualMinLabel}</span>
+                    <span>{solarOverlayMode === 'daily' ? t.dailyMidLabel : t.annualMidLabel}</span>
+                    <span>{solarOverlayMode === 'daily' ? t.dailyMaxLabel : t.annualMaxLabel}</span>
+                  </div>
+                </div>
+
+                <label className="flex items-center justify-between gap-2 text-xs text-slate-700 cursor-pointer py-1">
+                  <span className="flex items-center gap-1.5">
+                    <Grid className="w-3.5 h-3.5 text-slate-500" />
+                    <span>{t.calcSquaresToggle(terrain.cellSizeMeters)}</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={showCalcGrid}
+                    onChange={onToggleCalcGrid}
+                    className="accent-sky-600 w-4 h-4 rounded"
+                  />
+                </label>
+
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-xs text-slate-600">{t.opacityLabel}</span>
+                  <input
+                    type="range"
+                    min={0.2}
+                    max={0.9}
+                    step={0.05}
+                    value={overlayOpacity}
+                    onChange={(e) => onChangeOverlayOpacity(Number(e.target.value))}
+                    className="solar-range w-28"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          <label
+            className={`block p-2.5 rounded-lg border transition-colors ${
+              !terrain
+                ? 'border-slate-100 bg-slate-50/50 opacity-50 cursor-not-allowed'
+                : showElevationPoints
+                ? 'border-emerald-200 bg-emerald-50/40 cursor-pointer'
+                : 'border-slate-200 hover:bg-slate-50 cursor-pointer'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-slate-800">{t.elevPointsTitle}</div>
+                <div className="text-[11px] text-slate-500">{t.elevPointsSub}</div>
+              </div>
+              <input
+                type="checkbox"
+                disabled={!terrain}
+                checked={showElevationPoints}
+                onChange={onToggleElevationPoints}
+                className="accent-emerald-600 w-4 h-4 rounded shrink-0"
+              />
+            </div>
+            {terrain && showElevationPoints && (
+              <div className="mt-2 pt-2 border-t border-emerald-200/60 space-y-1">
+                <div
+                  className="h-2 w-full rounded-full border border-slate-200"
+                  style={{
+                    background:
+                      'linear-gradient(90deg, #0284c7 0%, #16a34a 25%, #eab308 50%, #ea580c 75%, #dc2626 100%)',
+                  }}
+                />
+                <div className="flex justify-between text-[10px] font-mono text-slate-600 tabular-nums">
+                  <span>{Math.round(terrain.minElev)} m</span>
+                  <span>{Math.round((terrain.minElev + terrain.maxElev) / 2)} m</span>
+                  <span>
+                    {Math.round(terrain.maxElev)} {t.aslUnit}
+                  </span>
+                </div>
+              </div>
+            )}
+          </label>
+
+          <label
+            className={`flex items-center justify-between gap-2 p-2.5 rounded-lg border transition-colors ${
+              !terrain
+                ? 'border-slate-100 bg-slate-50/50 opacity-50 cursor-not-allowed'
+                : showLiveShadow
+                ? 'border-sky-200 bg-sky-50/40 cursor-pointer'
+                : 'border-slate-200 hover:bg-slate-50 cursor-pointer'
+            }`}
+          >
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-slate-800 flex items-center gap-1.5">
+                <Eye className="w-3.5 h-3.5 text-slate-500" />
+                <span>{t.liveShadowTitle}</span>
+              </div>
+              <div className="text-[11px] text-slate-500">{t.liveShadowSub}</div>
+            </div>
+            <input
+              type="checkbox"
+              disabled={!terrain}
+              checked={showLiveShadow}
+              onChange={onToggleLiveShadow}
+              className="accent-sky-600 w-4 h-4 rounded shrink-0"
+            />
+          </label>
+        </section>
+      </div>
+
+      {/* Footer helper */}
+      <div className="px-3.5 py-2 border-t border-slate-100 bg-slate-50 text-[11px] text-slate-500">
+        {t.sidebarFooterHint}
+      </div>
+    </aside>
+  );
+}
