@@ -336,45 +336,87 @@ export class GpuSolarBaker {
     return writeTarget.texture;
   }
 
-  readDailyHoursGrid(renderer: THREE.WebGLRenderer): {
-    size: number;
-    litHours: Float32Array;
-    potHours: Float32Array;
-  } {
+  /** Raw RGBA8 pixels of the last daily bake (what the overlay shader samples). */
+  readDailyPixels(renderer: THREE.WebGLRenderer): { size: number; pixels: Uint8Array } {
     const size = this.dailyTarget.width;
-    const buf = new Uint8Array(size * size * 4);
-    renderer.readRenderTargetPixels(this.dailyTarget, 0, 0, size, size, buf);
+    const pixels = new Uint8Array(size * size * 4);
+    renderer.readRenderTargetPixels(this.dailyTarget, 0, 0, size, size, pixels);
+    return { size, pixels };
+  }
 
+  /** Raw RGBA8 pixels of the annual accumulation after the given (last) month index. */
+  readAnnualPixels(
+    renderer: THREE.WebGLRenderer,
+    lastMonthIndex: number
+  ): { size: number; pixels: Uint8Array } {
+    const target = lastMonthIndex % 2 === 0 ? this.annualTargetA : this.annualTargetB;
+    const size = target.width;
+    const pixels = new Uint8Array(size * size * 4);
+    renderer.readRenderTargetPixels(target, 0, 0, size, size, pixels);
+    return { size, pixels };
+  }
+
+  get dailyTexture(): THREE.Texture {
+    return this.dailyTarget.texture;
+  }
+
+  /** Blocks until the GPU has finished all queued work (keeps progress bars honest). */
+  static finish(renderer: THREE.WebGLRenderer): void {
+    try {
+      renderer.getContext().finish();
+    } catch {
+      // ignore
+    }
+  }
+
+  static decodeDailyGrid(
+    pixels: Uint8Array,
+    size: number
+  ): { size: number; litHours: Float32Array; potHours: Float32Array } {
     const litHours = new Float32Array(size * size);
     const potHours = new Float32Array(size * size);
     for (let i = 0; i < size * size; i++) {
       const idx = i * 4;
-      const scaled = buf[idx] * 256 + buf[idx + 1];
+      const scaled = pixels[idx] * 256 + pixels[idx + 1];
       litHours[i] = (scaled / 65535) * 24;
-      potHours[i] = (buf[idx + 2] / 255) * 24;
+      potHours[i] = (pixels[idx + 2] / 255) * 24;
     }
     return { size, litHours, potHours };
   }
 
-  readAnnualHoursGrid(
-    renderer: THREE.WebGLRenderer,
-    lastMonthIndex: number
-  ): {
-    size: number;
-    annualHours: Float32Array;
-  } {
-    const target = lastMonthIndex % 2 === 0 ? this.annualTargetA : this.annualTargetB;
-    const size = target.width;
-    const buf = new Uint8Array(size * size * 4);
-    renderer.readRenderTargetPixels(target, 0, 0, size, size, buf);
-
+  static decodeAnnualGrid(
+    pixels: Uint8Array,
+    size: number
+  ): { size: number; annualHours: Float32Array } {
     const annualHours = new Float32Array(size * size);
     for (let i = 0; i < size * size; i++) {
       const idx = i * 4;
-      const scaled = buf[idx] * 256 + buf[idx + 1];
+      const scaled = pixels[idx] * 256 + pixels[idx + 1];
       annualHours[i] = (scaled / 65535) * 4500;
     }
     return { size, annualHours };
+  }
+
+  /**
+   * Re-creates a bake texture from stored pixels. Orientation matches a render-target
+   * texture (rows are in GL order, flipY=false), so the overlay shader samples it unchanged.
+   */
+  static textureFromPixels(pixels: Uint8Array, size: number): THREE.DataTexture {
+    const tex = new THREE.DataTexture(
+      pixels,
+      size,
+      size,
+      THREE.RGBAFormat,
+      THREE.UnsignedByteType
+    );
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.flipY = false;
+    tex.generateMipmaps = false;
+    tex.needsUpdate = true;
+    return tex;
   }
 
   dispose(): void {

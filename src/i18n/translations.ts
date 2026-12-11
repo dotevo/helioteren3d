@@ -145,6 +145,22 @@ export interface TranslationDict {
   overlayDaily: string;
   overlayAnnual: string;
   bakingAnnualProgress: (step: number, total: number) => string;
+  drawAreaBtn: string;
+  drawAreaCancelBtn: string;
+  drawAreaBanner: string;
+  clearAreaBtn: string;
+  calcAreaLabel: string;
+  calcAreaCustom: string;
+  calcAreaViewport: string;
+  downloadTerrainArea: string;
+  redownloadTerrainArea: string;
+  tilesCachedInfo: (cached: number, total: number) => string;
+  cacheUsageLabel: (mb: string) => string;
+  clearCacheBtn: string;
+  processingMosaic: string;
+  processingSmoothing: string;
+  downloadedFromCache: (cached: number, total: number) => string;
+  annualCacheLookup: string;
   activeDailyBadge: string;
   activeAnnualBadge: string;
   dailyMinLabel: string;
@@ -349,6 +365,22 @@ const PL: TranslationDict = {
   overlayDaily: 'Dzień',
   overlayAnnual: 'Cały rok',
   bakingAnnualProgress: (step, total) => `Obliczanie mapy rocznej GPU: ${step}/${total} mies.`,
+  drawAreaBtn: 'Zaznacz obszar na mapie',
+  drawAreaCancelBtn: 'Anuluj zaznaczanie',
+  drawAreaBanner: 'Przeciągnij na mapie, aby zaznaczyć obszar obliczeń. Esc – anuluj.',
+  clearAreaBtn: 'Użyj widoku mapy',
+  calcAreaLabel: 'Obszar obliczeń',
+  calcAreaCustom: 'zaznaczony',
+  calcAreaViewport: 'widok mapy',
+  downloadTerrainArea: 'Pobierz teren dla zaznaczonego obszaru',
+  redownloadTerrainArea: 'Pobierz ponownie dla zaznaczonego obszaru',
+  tilesCachedInfo: (cached, total) => `${cached}/${total} kafli już w pamięci`,
+  cacheUsageLabel: (mb) => `Pamięć podręczna: ${mb} MB`,
+  clearCacheBtn: 'Wyczyść',
+  processingMosaic: 'Składanie mozaiki terenu…',
+  processingSmoothing: 'Wygładzanie danych wysokościowych…',
+  downloadedFromCache: (cached, total) => `Z pamięci: ${cached} z ${total} kafli`,
+  annualCacheLookup: 'Sprawdzanie zapisanych obliczeń…',
   activeDailyBadge: 'Aktywna mapa dzienna GPU (na mapie)',
   activeAnnualBadge: 'Aktywna mapa roczna GPU (h/rok)',
   dailyMinLabel: '0 h (cień)',
@@ -554,6 +586,22 @@ const EN: TranslationDict = {
   overlayDaily: 'Daily',
   overlayAnnual: 'Annual',
   bakingAnnualProgress: (step, total) => `Baking GPU annual map: ${step}/${total} mo.`,
+  drawAreaBtn: 'Select area on map',
+  drawAreaCancelBtn: 'Cancel selection',
+  drawAreaBanner: 'Drag on the map to select the calculation area. Esc to cancel.',
+  clearAreaBtn: 'Use map view',
+  calcAreaLabel: 'Calculation area',
+  calcAreaCustom: 'selected',
+  calcAreaViewport: 'map view',
+  downloadTerrainArea: 'Download terrain for selected area',
+  redownloadTerrainArea: 'Download again for selected area',
+  tilesCachedInfo: (cached, total) => `${cached}/${total} tiles already cached`,
+  cacheUsageLabel: (mb) => `Local cache: ${mb} MB`,
+  clearCacheBtn: 'Clear',
+  processingMosaic: 'Assembling terrain mosaic…',
+  processingSmoothing: 'Smoothing elevation data…',
+  downloadedFromCache: (cached, total) => `From cache: ${cached} of ${total} tiles`,
+  annualCacheLookup: 'Checking stored results…',
   activeDailyBadge: 'Active GPU daily map (on map)',
   activeAnnualBadge: 'Active GPU annual map (h/yr)',
   dailyMinLabel: '0 h (shade)',
@@ -759,6 +807,22 @@ const EO: TranslationDict = {
   overlayDaily: 'Tago',
   overlayAnnual: 'Tuta jaro',
   bakingAnnualProgress: (step, total) => `Kalkulante jaran GPU-mapon: ${step}/${total} mon.`,
+  drawAreaBtn: 'Marki areon sur mapo',
+  drawAreaCancelBtn: 'Nuligi markadon',
+  drawAreaBanner: 'Treni sur la mapo por marki la kalkulan areon. Esc – nuligi.',
+  clearAreaBtn: 'Uzi mapan vidon',
+  calcAreaLabel: 'Kalkula areo',
+  calcAreaCustom: 'markita',
+  calcAreaViewport: 'mapa vido',
+  downloadTerrainArea: 'Elŝuti terenon por markita areo',
+  redownloadTerrainArea: 'Reelŝuti por markita areo',
+  tilesCachedInfo: (cached, total) => `${cached}/${total} kaheloj jam en kaŝmemoro`,
+  cacheUsageLabel: (mb) => `Loka kaŝmemoro: ${mb} MB`,
+  clearCacheBtn: 'Vakigi',
+  processingMosaic: 'Kunmetante terenan mozaikon…',
+  processingSmoothing: 'Glatigante altecajn datumojn…',
+  downloadedFromCache: (cached, total) => `El kaŝmemoro: ${cached} el ${total} kaheloj`,
+  annualCacheLookup: 'Kontrolante konservitajn rezultojn…',
   activeDailyBadge: 'Aktiva taga GPU-mapo (sur mape)',
   activeAnnualBadge: 'Aktiva jara GPU-mapo (h/jaro)',
   dailyMinLabel: '0 h (ombro)',

@@ -9,6 +9,18 @@ The app is fully static. Elevation data (AWS Terrarium), basemap tiles
 (OSM / OpenTopoMap / ESRI) and geocoding (Nominatim) are fetched directly from
 the browser, with no backend of its own.
 
+## Features worth knowing
+
+- **Calculation area:** draw a rectangle on the map ("Select area on map") to choose exactly
+  what is computed, instead of relying on the visible map. The rectangle is axis-aligned
+  (north-up), because the elevation grid is.
+- **Local cache (IndexedDB):** elevation tiles, basemap tiles and the annual shadow map are
+  stored in the browser, so re-downloading an area, panning back, or reloading the page does
+  not hit the network or recompute the 12-pass GPU bake. Usage is shown in the terrain
+  section and can be cleared there. Daily maps are cached in memory only (a single cheap pass).
+- **Progress:** downloading, terrain building and the annual GPU bake show progress bars.
+- **Mobile:** below 1024 px the panels become bottom sheets and the map stays visible.
+
 ## Development
 
 ```bash

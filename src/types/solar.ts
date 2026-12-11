@@ -182,3 +182,12 @@ export interface LocationPreset {
   lon: number;
   zoom: number;
 }
+
+export interface BakeProgress {
+  active: boolean;
+  /** Completed steps. */
+  step: number;
+  total: number;
+  /** 'cache' while looking up a stored result, 'gpu' while computing. */
+  stage: 'cache' | 'gpu';
+}

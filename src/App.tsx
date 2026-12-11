@@ -10,6 +10,7 @@ import {
 } from './i18n/translations';
 import type {
   AnalysisPanelTab,
+  BakeProgress,
   BasemapStyle,
   Locale,
   MercatorBounds,
@@ -29,13 +30,28 @@ import {
   getSolarPosition,
   monthDayToDayOfYear,
 } from './utils/solarMath';
-import { downloadTerrainForViewport, estimateTerrainDownload } from './utils/terrainLoader';
+import { Download, X } from 'lucide-react';
+import { ProgressBar } from './components/ProgressBar';
+import { cacheClear, cacheUsageBytes } from './utils/persistentCache';
+import { COMPACT_QUERY, useIsCompact } from './utils/useMediaQuery';
+import {
+  countCachedTilesForArea,
+  downloadTerrainForViewport,
+  estimateTerrainDownload,
+  type TerrainBuildProgress,
+} from './utils/terrainLoader';
 
 const MIN_ANALYSIS_ZOOM = 11;
 const INITIAL_LAT = 49.275;
 const INITIAL_LON = 19.955;
 const INITIAL_ZOOM = 12.4;
 const INITIAL_PLACE_LABEL = 'Zakopane · Tatry';
+
+const sameBounds = (a: MercatorBounds, b: MercatorBounds): boolean =>
+  Math.abs(a.minX - b.minX) < 1 &&
+  Math.abs(a.maxX - b.maxX) < 1 &&
+  Math.abs(a.minY - b.minY) < 1 &&
+  Math.abs(a.maxY - b.maxY) < 1;
 
 const PV_ARRAY_COLORS = ['#f59e0b', '#0284c7', '#10b981', '#ec4899', '#8b5cf6', '#ea580c'];
 
@@ -91,17 +107,32 @@ export default function App() {
   const [basemapStyle, setBasemapStyle] = useState<BasemapStyle>('osm');
   const [viewMode3D, setViewMode3D] = useState<boolean>(false);
   const [verticalExaggeration, setVerticalExaggeration] = useState<number>(1.5);
-  const [controlsCollapsed, setControlsCollapsed] = useState<boolean>(false);
+  const isCompact = useIsCompact();
+  // On phones the map must be visible first: start with the controls collapsed.
+  const [controlsCollapsed, setControlsCollapsed] = useState<boolean>(
+    () => typeof window !== 'undefined' && window.matchMedia(COMPACT_QUERY).matches
+  );
 
   // Terrain DEM Download State
   const [resolutionMeters, setResolutionMeters] = useState<TerrainResolutionOption>(100);
   const [terrain, setTerrain] = useState<TerrainDataset | null>(null);
   const [isDownloading, setIsDownloading] = useState<boolean>(false);
-  const [downloadProgress, setDownloadProgress] = useState<{ loaded: number; total: number }>({
+  const [downloadProgress, setDownloadProgress] = useState<TerrainBuildProgress>({
+    phase: 'tiles',
     loaded: 0,
     total: 0,
+    fromCache: 0,
+    fraction: 0,
   });
   const [downloadError, setDownloadError] = useState<string | null>(null);
+
+  // Calculation area: a rectangle drawn by the user (null = use the visible map)
+  const [calcArea, setCalcArea] = useState<MercatorBounds | null>(null);
+  const [isDrawingArea, setIsDrawingArea] = useState<boolean>(false);
+
+  // Local cache info
+  const [cachedTileCount, setCachedTileCount] = useState<number | null>(null);
+  const [cacheUsageMb, setCacheUsageMb] = useState<number | null>(null);
 
   // GPU Overlay Layers + Annual Solar Mode
   const [solarOverlayMode, setSolarOverlayMode] = useState<SolarOverlayMode>('none');
@@ -109,11 +140,12 @@ export default function App() {
   const [showLiveShadow, setShowLiveShadow] = useState<boolean>(true);
   const [showCalcGrid, setShowCalcGrid] = useState<boolean>(true);
   const [overlayOpacity, setOverlayOpacity] = useState<number>(0.62);
-  const [annualBakeProgress, setAnnualBakeProgress] = useState<{
-    active: boolean;
-    step: number;
-    total: number;
-  }>({ active: false, step: 0, total: 12 });
+  const [annualBakeProgress, setAnnualBakeProgress] = useState<BakeProgress>({
+    active: false,
+    step: 0,
+    total: 12,
+    stage: 'gpu',
+  });
 
   // Selected Point Inspection State
   const [selectedPoint, setSelectedPoint] = useState<{ mercX: number; mercY: number } | null>(null);
@@ -186,22 +218,85 @@ export default function App() {
     handleNavigate(cameraState.lat, cameraState.lon, MIN_ANALYSIS_ZOOM + 0.5, activePlaceLabel);
   }, [cameraState.lat, cameraState.lon, activePlaceLabel, handleNavigate]);
 
+  const effectiveArea: MercatorBounds = calcArea ?? cameraState.viewBoundsMerc;
+
   const downloadEstimate = useMemo(
-    () => estimateTerrainDownload(cameraState.viewBoundsMerc, resolutionMeters),
-    [cameraState.viewBoundsMerc, resolutionMeters]
+    () => estimateTerrainDownload(effectiveArea, resolutionMeters),
+    [effectiveArea, resolutionMeters]
   );
 
+  // How many tiles of the chosen area are already in the local cache (debounced while panning)
+  useEffect(() => {
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      countCachedTilesForArea(effectiveArea, resolutionMeters)
+        .then((n) => {
+          if (!cancelled) setCachedTileCount(n);
+        })
+        .catch(() => {
+          if (!cancelled) setCachedTileCount(null);
+        });
+    }, 300);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [effectiveArea, resolutionMeters, isDownloading, terrain?.id]);
+
+  const refreshCacheUsage = useCallback(() => {
+    cacheUsageBytes()
+      .then((u) => setCacheUsageMb((u.dem + u.basemap + u.computed) / (1024 * 1024)))
+      .catch(() => setCacheUsageMb(null));
+  }, []);
+
+  useEffect(() => {
+    refreshCacheUsage();
+    const id = window.setInterval(refreshCacheUsage, 20000);
+    return () => window.clearInterval(id);
+  }, [refreshCacheUsage, isDownloading]);
+
+  const handleClearCache = useCallback(async () => {
+    await cacheClear();
+    setCachedTileCount(0);
+    refreshCacheUsage();
+  }, [refreshCacheUsage]);
+
+  const handleToggleDrawArea = useCallback(() => {
+    setIsDrawingArea((prev) => {
+      const next = !prev;
+      if (next) {
+        setIsPlacingPv(false);
+        setMovingArrayId(null);
+      }
+      return next;
+    });
+    // On small screens the sheet would hide the map, so get it out of the way while drawing.
+    if (isCompact) setControlsCollapsed(true);
+  }, [isCompact]);
+
+  const handleAreaDrawn = useCallback((bounds: MercatorBounds) => {
+    setCalcArea(bounds);
+    setIsDrawingArea(false);
+  }, []);
+
+  const handleClearArea = useCallback(() => {
+    setCalcArea(null);
+    setIsDrawingArea(false);
+  }, []);
+
+  const handleCancelDrawArea = useCallback(() => setIsDrawingArea(false), []);
+
   const handleDownloadTerrain = useCallback(async () => {
-    if (cameraState.zoom < MIN_ANALYSIS_ZOOM) return;
+    if (!calcArea && cameraState.zoom < MIN_ANALYSIS_ZOOM) return;
     setIsDownloading(true);
     setDownloadError(null);
-    setDownloadProgress({ loaded: 0, total: 1 });
+    setDownloadProgress({ phase: 'tiles', loaded: 0, total: 1, fromCache: 0, fraction: 0 });
     try {
-      const bounds: MercatorBounds = cameraState.viewBoundsMerc;
+      const bounds: MercatorBounds = calcArea ?? cameraState.viewBoundsMerc;
       const dataset = await downloadTerrainForViewport(
         bounds,
         resolutionMeters,
-        (loaded, total) => setDownloadProgress({ loaded, total })
+        (progress) => setDownloadProgress(progress)
       );
       setTerrain(dataset);
       setShowLiveShadow(true);
@@ -224,7 +319,7 @@ export default function App() {
     } finally {
       setIsDownloading(false);
     }
-  }, [cameraState.zoom, cameraState.viewBoundsMerc, resolutionMeters, selectedPoint, t.demFetchError]);
+  }, [calcArea, cameraState.zoom, cameraState.viewBoundsMerc, resolutionMeters, selectedPoint, t.demFetchError]);
 
   const handleSelectPoint = useCallback(
     (mercX: number, mercY: number) => {
@@ -335,6 +430,7 @@ export default function App() {
   );
 
   const handleTogglePlaceGhost = useCallback(() => {
+    setIsDrawingArea(false);
     setMovingArrayId(null);
     setWorkspaceMode('build_pv');
     setIsPlacingPv((prev) => {
@@ -523,7 +619,7 @@ export default function App() {
   );
 
   return (
-    <div className="w-screen h-screen flex flex-col bg-slate-100 overflow-hidden">
+    <div className="w-full h-dvh flex flex-col bg-slate-100 overflow-hidden">
       <TopSolarBar
         dayOfYear={dayOfYear}
         hour={hour}
@@ -582,9 +678,15 @@ export default function App() {
           pvComparisonSummary={pvComparisonSummary}
           isAdjustingPv={isAdjustingPv}
           onAnnualBakeProgress={setAnnualBakeProgress}
+          areaBounds={calcArea}
+          isDrawingArea={isDrawingArea}
+          onAreaDrawn={handleAreaDrawn}
+          onCancelDrawArea={handleCancelDrawArea}
+          compact={isCompact}
         />
 
         <MapControlsPanel
+          compact={isCompact}
           collapsed={controlsCollapsed}
           onToggleCollapsed={() => setControlsCollapsed((c) => !c)}
           locale={locale}
@@ -610,6 +712,13 @@ export default function App() {
           terrain={terrain}
           isDownloading={isDownloading}
           downloadProgress={downloadProgress}
+          calcArea={calcArea}
+          isDrawingArea={isDrawingArea}
+          onToggleDrawArea={handleToggleDrawArea}
+          onClearArea={handleClearArea}
+          cachedTileCount={cachedTileCount}
+          cacheUsageMb={cacheUsageMb}
+          onClearCache={handleClearCache}
           downloadError={downloadError}
           onDownloadTerrain={handleDownloadTerrain}
           onZoomToMinAnalysis={handleZoomToMinAnalysis}
@@ -641,7 +750,69 @@ export default function App() {
           onPvSnapshotForStep={handlePvSnapshotForStep}
         />
 
+        {/* Compact layout: after drawing an area, offer the download without reopening the sheet */}
+        {isCompact &&
+          controlsCollapsed &&
+          calcArea &&
+          !isDrawingArea &&
+          !isDownloading &&
+          !(terrain && sameBounds(terrain.viewBoundsMerc, calcArea)) && (
+            <div className="absolute top-14 left-1/2 -translate-x-1/2 z-40 w-[min(26rem,calc(100%-1rem))] flex items-center gap-1.5 bg-white border border-slate-200 rounded-xl shadow-md p-1.5">
+              <button
+                type="button"
+                onClick={handleDownloadTerrain}
+                className="flex-1 h-10 px-3 bg-sky-600 active:bg-sky-700 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-2"
+              >
+                <Download className="w-4 h-4" />
+                <span>{terrain ? t.redownloadTerrainArea : t.downloadTerrainArea}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleClearArea}
+                aria-label={t.clearAreaBtn}
+                title={t.clearAreaBtn}
+                className="h-10 w-10 shrink-0 flex items-center justify-center rounded-lg border border-slate-200 text-slate-600 active:bg-slate-50"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+        {/* Compact layout: progress stays visible even while the controls are folded away */}
+        {isCompact && controlsCollapsed && (isDownloading || annualBakeProgress.active) && (
+          <div className="absolute top-14 left-1/2 -translate-x-1/2 z-40 w-[min(22rem,calc(100%-1rem))] bg-white border border-slate-200 rounded-xl shadow-md px-3 py-2">
+            {isDownloading ? (
+              <ProgressBar
+                value={downloadProgress.fraction}
+                label={
+                  downloadProgress.phase === 'mosaic'
+                    ? t.processingMosaic
+                    : downloadProgress.phase === 'smoothing'
+                    ? t.processingSmoothing
+                    : t.downloadingDem(downloadProgress.loaded, downloadProgress.total)
+                }
+                detail={`${Math.round(downloadProgress.fraction * 100)}%`}
+              />
+            ) : (
+              <ProgressBar
+                value={
+                  annualBakeProgress.stage === 'cache'
+                    ? 0
+                    : annualBakeProgress.step / annualBakeProgress.total
+                }
+                label={
+                  annualBakeProgress.stage === 'cache'
+                    ? t.annualCacheLookup
+                    : t.bakingAnnualProgress(annualBakeProgress.step, annualBakeProgress.total)
+                }
+              />
+            )}
+          </div>
+        )}
+
         <PointSolarPanel
+          compact={isCompact}
+          hidden={isCompact && !controlsCollapsed}
           analysis={pointAnalysis}
           pvAnalyses={pvAnalyses}
           baselinePvAnalyses={baselinePvAnalyses}

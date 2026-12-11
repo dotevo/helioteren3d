@@ -9,34 +9,13 @@ import {
   mercatorToTileIndex,
   tileBoundsMercator,
 } from './geo';
-import { demTileUrl } from './remoteTiles';
+import { countCachedDemTiles, getDemTileBytes } from './tileCache';
 
 interface DecodedDemTile {
   tx: number;
   ty: number;
   bounds: MercatorBounds;
   elevations: Float32Array; // 256 x 256, NaN marks invalid/nodata pixels
-}
-
-async function fetchWithRetry(url: string, retries = 3): Promise<Response | null> {
-  for (let attempt = 0; attempt <= retries; attempt++) {
-    try {
-      const res = await fetch(url);
-      if (res.ok) return res;
-      if (attempt < retries && (res.status >= 500 || res.status === 429)) {
-        await new Promise((r) => setTimeout(r, 260 * (attempt + 1)));
-        continue;
-      }
-      return null;
-    } catch {
-      if (attempt < retries) {
-        await new Promise((r) => setTimeout(r, 260 * (attempt + 1)));
-        continue;
-      }
-      return null;
-    }
-  }
-  return null;
 }
 
 /**
@@ -182,23 +161,27 @@ async function decodeViaCanvasFallback(buffer: ArrayBuffer): Promise<{
   return { width: 256, height: 256, bpp: 4, pixels: new Uint8Array(data.buffer) };
 }
 
+interface FetchedDemTile {
+  tile: DecodedDemTile | null;
+  fromCache: boolean;
+}
+
 async function fetchAndDecodeDemTile(
   z: number,
   tx: number,
   ty: number
-): Promise<DecodedDemTile | null> {
+): Promise<FetchedDemTile> {
   const n = 1 << z;
-  if (tx < 0 || tx >= n || ty < 0 || ty >= n) return null;
+  if (tx < 0 || tx >= n || ty < 0 || ty >= n) return { tile: null, fromCache: false };
 
-  const url = demTileUrl(z, tx, ty);
-  const res = await fetchWithRetry(url, 3);
-  if (!res) return null;
+  const bytes = await getDemTileBytes(z, tx, ty);
+  if (!bytes) return { tile: null, fromCache: false };
 
-  const arrayBuffer = await res.arrayBuffer();
+  const arrayBuffer = bytes.buffer;
   const decoded =
     (await decodePngLossless(arrayBuffer)) ?? (await decodeViaCanvasFallback(arrayBuffer));
   if (!decoded || decoded.width !== 256 || decoded.height !== 256) {
-    return null;
+    return { tile: null, fromCache: bytes.fromCache };
   }
 
   const { bpp, pixels } = decoded;
@@ -226,10 +209,13 @@ async function fetchAndDecodeDemTile(
   }
 
   return {
-    tx,
-    ty,
-    bounds: tileBoundsMercator(tx, ty, z),
-    elevations,
+    tile: {
+      tx,
+      ty,
+      bounds: tileBoundsMercator(tx, ty, z),
+      elevations,
+    },
+    fromCache: bytes.fromCache,
   };
 }
 
@@ -379,16 +365,29 @@ export interface TerrainDownloadEstimate {
   calcGridRows: number;
 }
 
-export function estimateTerrainDownload(
+interface DemTilePlan {
+  demZoom: number;
+  cosLat: number;
+  centerLat: number;
+  centerLon: number;
+  paddedBounds: MercatorBounds;
+  topLeft: { tx: number; ty: number };
+  bottomRight: { tx: number; ty: number };
+  tiles: Array<{ tx: number; ty: number }>;
+}
+
+/** Single source of truth for which DEM tiles an area needs (used by estimate, cache lookup and download). */
+function planDemTiles(
   viewBoundsMerc: MercatorBounds,
   resolutionMeters: TerrainResolutionOption
-): TerrainDownloadEstimate {
+): DemTilePlan {
   const centerMercX = (viewBoundsMerc.minX + viewBoundsMerc.maxX) * 0.5;
   const centerMercY = (viewBoundsMerc.minY + viewBoundsMerc.maxY) * 0.5;
-  const { lat: centerLat } = mercatorToLatLon(centerMercX, centerMercY);
+  const { lat: centerLat, lon: centerLon } = mercatorToLatLon(centerMercX, centerMercY);
   const cosLat = Math.max(0.2, Math.cos((centerLat * Math.PI) / 180));
 
   const demZoom = chooseDemZoom(resolutionMeters, viewBoundsMerc, cosLat);
+
   const viewWidth = Math.max(100, viewBoundsMerc.maxX - viewBoundsMerc.minX);
   const viewHeight = Math.max(100, viewBoundsMerc.maxY - viewBoundsMerc.minY);
   const marginMerc = Math.max(4500 / cosLat, Math.max(viewWidth, viewHeight) * 0.35);
@@ -402,22 +401,37 @@ export function estimateTerrainDownload(
 
   const topLeft = mercatorToTileIndex(paddedBounds.minX, paddedBounds.maxY, demZoom);
   const bottomRight = mercatorToTileIndex(paddedBounds.maxX, paddedBounds.minY, demZoom);
-  const tileCount = Math.max(
-    1,
-    (bottomRight.tx - topLeft.tx + 1) * (bottomRight.ty - topLeft.ty + 1)
-  );
 
-  const widthKm = (viewWidth * cosLat) / 1000;
-  const heightKm = (viewHeight * cosLat) / 1000;
-  const calcGridCols = Math.max(1, Math.round((viewWidth * cosLat) / resolutionMeters));
-  const calcGridRows = Math.max(1, Math.round((viewHeight * cosLat) / resolutionMeters));
+  const tiles: Array<{ tx: number; ty: number }> = [];
+  for (let ty = topLeft.ty; ty <= bottomRight.ty; ty++) {
+    for (let tx = topLeft.tx; tx <= bottomRight.tx; tx++) {
+      tiles.push({ tx, ty });
+    }
+  }
+
+  return { demZoom, cosLat, centerLat, centerLon, paddedBounds, topLeft, bottomRight, tiles };
+}
+
+export function estimateTerrainDownload(
+  viewBoundsMerc: MercatorBounds,
+  resolutionMeters: TerrainResolutionOption
+): TerrainDownloadEstimate {
+  const plan = planDemTiles(viewBoundsMerc, resolutionMeters);
+  const viewWidth = Math.max(100, viewBoundsMerc.maxX - viewBoundsMerc.minX);
+  const viewHeight = Math.max(100, viewBoundsMerc.maxY - viewBoundsMerc.minY);
+  const tileCount = Math.max(1, plan.tiles.length);
+
+  const widthKm = (viewWidth * plan.cosLat) / 1000;
+  const heightKm = (viewHeight * plan.cosLat) / 1000;
+  const calcGridCols = Math.max(1, Math.round((viewWidth * plan.cosLat) / resolutionMeters));
+  const calcGridRows = Math.max(1, Math.round((viewHeight * plan.cosLat) / resolutionMeters));
   const estimatedMb = Math.max(0.1, (tileCount * 115) / 1024);
 
   return {
     widthKm,
     heightKm,
     areaKm2: widthKm * heightKm,
-    demZoom,
+    demZoom: plan.demZoom,
     tileCount,
     estimatedMb,
     calcGridCols,
@@ -425,42 +439,46 @@ export function estimateTerrainDownload(
   };
 }
 
+/** How many of the DEM tiles needed for this area are already stored in the local cache. */
+export async function countCachedTilesForArea(
+  viewBoundsMerc: MercatorBounds,
+  resolutionMeters: TerrainResolutionOption
+): Promise<number> {
+  const plan = planDemTiles(viewBoundsMerc, resolutionMeters);
+  return countCachedDemTiles(plan.tiles.map((t) => ({ z: plan.demZoom, x: t.tx, y: t.ty })));
+}
+
+export type TerrainBuildPhase = 'tiles' | 'mosaic' | 'smoothing';
+
+export interface TerrainBuildProgress {
+  phase: TerrainBuildPhase;
+  /** Tiles fetched/decoded so far (phase 'tiles'). */
+  loaded: number;
+  total: number;
+  /** How many of the finished tiles came from the local cache. */
+  fromCache: number;
+  /** Overall progress 0..1 across all phases. */
+  fraction: number;
+}
+
+const nextFrame = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
 export async function downloadTerrainForViewport(
   viewBoundsMerc: MercatorBounds,
   resolutionMeters: TerrainResolutionOption,
-  onProgress?: (loaded: number, total: number) => void
+  onProgress?: (progress: TerrainBuildProgress) => void
 ): Promise<TerrainDataset> {
-  const centerMercX = (viewBoundsMerc.minX + viewBoundsMerc.maxX) * 0.5;
-  const centerMercY = (viewBoundsMerc.minY + viewBoundsMerc.maxY) * 0.5;
-  const { lat: centerLat, lon: centerLon } = mercatorToLatLon(centerMercX, centerMercY);
-  const cosLat = Math.max(0.2, Math.cos((centerLat * Math.PI) / 180));
-
-  const demZoom = chooseDemZoom(resolutionMeters, viewBoundsMerc, cosLat);
-
-  const viewWidth = viewBoundsMerc.maxX - viewBoundsMerc.minX;
-  const viewHeight = viewBoundsMerc.maxY - viewBoundsMerc.minY;
-  const marginMerc = Math.max(4500 / cosLat, Math.max(viewWidth, viewHeight) * 0.35);
-
-  const paddedBounds: MercatorBounds = {
-    minX: Math.max(-MAX_MERC, viewBoundsMerc.minX - marginMerc),
-    maxX: Math.min(MAX_MERC, viewBoundsMerc.maxX + marginMerc),
-    minY: Math.max(-MAX_MERC, viewBoundsMerc.minY - marginMerc),
-    maxY: Math.min(MAX_MERC, viewBoundsMerc.maxY + marginMerc),
-  };
-
-  const topLeft = mercatorToTileIndex(paddedBounds.minX, paddedBounds.maxY, demZoom);
-  const bottomRight = mercatorToTileIndex(paddedBounds.maxX, paddedBounds.minY, demZoom);
-
-  const tileCoords: Array<{ tx: number; ty: number }> = [];
-  for (let ty = topLeft.ty; ty <= bottomRight.ty; ty++) {
-    for (let tx = topLeft.tx; tx <= bottomRight.tx; tx++) {
-      tileCoords.push({ tx, ty });
-    }
-  }
+  const plan = planDemTiles(viewBoundsMerc, resolutionMeters);
+  const { demZoom, cosLat, centerLat, centerLon, topLeft, bottomRight } = plan;
+  const tileCoords = plan.tiles;
 
   const total = tileCoords.length;
   let loaded = 0;
-  onProgress?.(0, total);
+  let fromCache = 0;
+  const report = (phase: TerrainBuildPhase, fraction: number) =>
+    onProgress?.({ phase, loaded, total, fromCache, fraction });
+  // Fetching tiles is ~80% of the work; mosaic and smoothing share the rest.
+  report('tiles', 0);
 
   const tileMap = new Map<string, DecodedDemTile>();
   const concurrency = 6;
@@ -470,12 +488,13 @@ export async function downloadTerrainForViewport(
     while (cursor < tileCoords.length) {
       const idx = cursor++;
       const { tx, ty } = tileCoords[idx];
-      const decoded = await fetchAndDecodeDemTile(demZoom, tx, ty);
-      if (decoded) {
-        tileMap.set(`${tx}:${ty}`, decoded);
+      const result = await fetchAndDecodeDemTile(demZoom, tx, ty);
+      if (result.tile) {
+        tileMap.set(`${tx}:${ty}`, result.tile);
+        if (result.fromCache) fromCache++;
       }
       loaded++;
-      onProgress?.(loaded, total);
+      report('tiles', (loaded / total) * 0.8);
     }
   }
 
@@ -488,9 +507,9 @@ export async function downloadTerrainForViewport(
   if (missing.length > 0 && missing.length < tileCoords.length) {
     await Promise.all(
       missing.map(async ({ tx, ty }) => {
-        const decoded = await fetchAndDecodeDemTile(demZoom, tx, ty);
-        if (decoded) {
-          tileMap.set(`${tx}:${ty}`, decoded);
+        const result = await fetchAndDecodeDemTile(demZoom, tx, ty);
+        if (result.tile) {
+          tileMap.set(`${tx}:${ty}`, result.tile);
         }
       })
     );
@@ -499,6 +518,9 @@ export async function downloadTerrainForViewport(
   if (tileMap.size === 0) {
     throw new Error('DEM_FETCH_FAILED');
   }
+
+  report('mosaic', 0.82);
+  await nextFrame();
 
   const nwBounds = tileBoundsMercator(topLeft.tx, topLeft.ty, demZoom);
   const seBounds = tileBoundsMercator(bottomRight.tx, bottomRight.ty, demZoom);
@@ -556,6 +578,9 @@ export async function downloadTerrainForViewport(
     }
   }
 
+  report('smoothing', 0.9);
+  await nextFrame();
+
   sanitizeElevationGrid(heights, gridWidth, gridHeight);
 
   let minElev = Infinity;
@@ -574,8 +599,21 @@ export async function downloadTerrainForViewport(
   const trueSpanMetersX = (boundsMerc.maxX - boundsMerc.minX) * cosLat;
   const metersPerSample = trueSpanMetersX / (gridWidth - 1);
 
+  report('smoothing', 1);
+
+  // Deterministic id: identical area + resolution => identical terrain => computed
+  // results (baked shadow maps) can be reused across sessions.
+  const r = (n: number) => Math.round(n);
+  const id = [
+    'dem',
+    demZoom,
+    `${topLeft.tx}-${topLeft.ty}-${bottomRight.tx}-${bottomRight.ty}`,
+    `r${resolutionMeters}`,
+    `v${r(viewBoundsMerc.minX)}_${r(viewBoundsMerc.maxX)}_${r(viewBoundsMerc.minY)}_${r(viewBoundsMerc.maxY)}`,
+  ].join(':');
+
   return {
-    id: `${demZoom}-${Date.now()}`,
+    id,
     gridWidth,
     gridHeight,
     heights,

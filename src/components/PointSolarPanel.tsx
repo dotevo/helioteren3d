@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  ChevronDown,
   Clock,
   Compass,
   Maximize2,
@@ -50,6 +51,10 @@ interface PointSolarPanelProps {
   onChangeHeightOffset: (meters: number) => void;
   onSelectDateTime: (dayOfYear: number, hour: number) => void;
   onClosePoint: () => void;
+  /** Compact layout: render as a bottom sheet. */
+  compact?: boolean;
+  /** Temporarily hide (e.g. while the controls sheet is open on a phone). */
+  hidden?: boolean;
   locale: Locale;
   t: TranslationDict;
 }
@@ -160,6 +165,8 @@ export function PointSolarPanel({
   onChangeHeightOffset,
   onSelectDateTime,
   onClosePoint,
+  compact = false,
+  hidden = false,
   locale,
   t,
 }: PointSolarPanelProps) {
@@ -167,6 +174,12 @@ export function PointSolarPanel({
   const [panelWidth, setPanelWidth] = useState<number>(() => readInitialPanelWidth());
   const [isResizingPanel, setIsResizingPanel] = useState<boolean>(false);
   const [hoveredHourBin, setHoveredHourBin] = useState<number | null>(null);
+  // Compact layout only: the sheet can be minimized to a small button to free the map.
+  const [sheetOpen, setSheetOpen] = useState<boolean>(true);
+  useEffect(() => {
+    if (analysis) setSheetOpen(true);
+  }, [analysis?.mercX, analysis?.mercY]);
+  const layoutWidth = compact ? 360 : panelWidth;
   const heatmapCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const draggingHeatmapRef = useRef(false);
   const draggingDailyRef = useRef(false);
@@ -290,8 +303,11 @@ export function PointSolarPanel({
     return 11;
   })();
 
+  if (hidden) return null;
+
   // Compact empty state when neither a point nor PV panels are active
   if (!analysis && pvAnalyses.length === 0 && activeTab !== 'pv') {
+    if (compact) return null;
     return (
       <aside className="absolute right-4 top-4 z-20 w-80 bg-white border border-slate-200 rounded-xl shadow-sm p-4">
         <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
@@ -307,7 +323,7 @@ export function PointSolarPanel({
 
   const activeHourBin = Math.max(4, Math.min(21, Math.floor(hour)));
   const focusHourBin = hoveredHourBin ?? activeHourBin;
-  const showAllHourlyLabels = panelWidth >= 560;
+  const showAllHourlyLabels = layoutWidth >= 560;
   const DISPLAY_HOURS = Array.from({ length: 18 }, (_, i) => i + 4); // 04:00 .. 21:00
 
   // PV Yield Tab View
@@ -1570,28 +1586,45 @@ export function PointSolarPanel({
     );
   };
 
+  if (compact && !sheetOpen) {
+    return (
+      <button
+        type="button"
+        onClick={() => setSheetOpen(true)}
+        aria-label={t.emptyPointTitle}
+        className="absolute right-2 bottom-2 z-20 h-11 w-11 rounded-full bg-white border border-slate-200 shadow-lg flex items-center justify-center active:bg-slate-50"
+      >
+        <Sun className="w-5 h-5 text-amber-500" />
+      </button>
+    );
+  }
+
   return (
     <aside
-      style={{ width: `${panelWidth}px` }}
-      className={`absolute right-4 top-4 bottom-4 z-20 max-w-[calc(100vw-2rem)] bg-white border border-slate-200 rounded-xl shadow-sm flex flex-col overflow-hidden ${
-        isResizingPanel ? 'select-none ring-2 ring-sky-400/50' : ''
-      }`}
+      style={compact ? undefined : { width: `${panelWidth}px` }}
+      className={`absolute z-20 bg-white border border-slate-200 rounded-xl flex flex-col overflow-hidden ${
+        compact
+          ? 'inset-x-2 bottom-2 max-h-[58%] shadow-xl'
+          : 'right-4 top-4 bottom-4 max-w-[calc(100vw-2rem)] shadow-sm'
+      } ${isResizingPanel ? 'select-none ring-2 ring-sky-400/50' : ''}`}
     >
-      {/* Left-Edge Horizontal Resize Handle */}
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        onPointerDown={handleStartResize}
-        className="absolute left-0 top-0 bottom-0 w-2.5 cursor-ew-resize z-30 group flex items-center justify-center hover:bg-sky-500/15 transition-colors"
-      >
+      {/* Left-Edge Horizontal Resize Handle (desktop only) */}
+      {!compact && (
         <div
-          className={`w-1 h-12 rounded-full transition-colors ${
-            isResizingPanel
-              ? 'bg-sky-600'
-              : 'bg-slate-300/80 group-hover:bg-sky-500'
-          }`}
-        />
-      </div>
+          role="separator"
+          aria-orientation="vertical"
+          onPointerDown={handleStartResize}
+          className="absolute left-0 top-0 bottom-0 w-2.5 cursor-ew-resize z-30 group flex items-center justify-center hover:bg-sky-500/15 transition-colors"
+        >
+          <div
+            className={`w-1 h-12 rounded-full transition-colors ${
+              isResizingPanel
+                ? 'bg-sky-600'
+                : 'bg-slate-300/80 group-hover:bg-sky-500'
+            }`}
+          />
+        </div>
+      )}
 
       {/* Header + Optional Tabs */}
       <div className="px-4 py-3 border-b border-slate-200 shrink-0 space-y-2.5">
@@ -1614,18 +1647,30 @@ export function PointSolarPanel({
             )}
           </div>
           <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={handleToggleWideWidth}
-              className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-800 hover:bg-slate-50 transition-colors shrink-0"
-              aria-label="Toggle width"
-            >
-              {panelWidth >= 560 ? (
-                <Minimize2 className="w-3.5 h-3.5" />
-              ) : (
-                <Maximize2 className="w-3.5 h-3.5" />
-              )}
-            </button>
+            {compact ? (
+              <button
+                type="button"
+                onClick={() => setSheetOpen(false)}
+                className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-800 hover:bg-slate-50 transition-colors shrink-0"
+                aria-label={t.collapsePanel}
+                title={t.collapsePanel}
+              >
+                <ChevronDown className="w-4 h-4" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleToggleWideWidth}
+                className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-800 hover:bg-slate-50 transition-colors shrink-0"
+                aria-label="Toggle width"
+              >
+                {panelWidth >= 560 ? (
+                  <Minimize2 className="w-3.5 h-3.5" />
+                ) : (
+                  <Maximize2 className="w-3.5 h-3.5" />
+                )}
+              </button>
+            )}
             {effectiveTab === 'point' && analysis && (
               <button
                 type="button"

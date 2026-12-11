@@ -1,4 +1,5 @@
 import {
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -10,15 +11,19 @@ import {
   Mountain,
   Move,
   Plus,
+  SquareDashedMousePointer,
   Sun,
   Trash2,
+  X,
 } from 'lucide-react';
 import type { TranslationDict } from '../i18n/translations';
 import type {
+  BakeProgress,
   BasemapStyle,
   GroundAlbedoMode,
   Locale,
   LocationPreset,
+  MercatorBounds,
   SolarOverlayMode,
   SolarPanelArray,
   SolarPanelType,
@@ -26,7 +31,8 @@ import type {
   TerrainResolutionOption,
   WorkspaceMode,
 } from '../types/solar';
-import type { TerrainDownloadEstimate } from '../utils/terrainLoader';
+import type { TerrainBuildProgress, TerrainDownloadEstimate } from '../utils/terrainLoader';
+import { ProgressBar } from './ProgressBar';
 import { LOCATION_PRESETS } from './TopSolarBar';
 
 export interface PvDraftSettings {
@@ -42,6 +48,8 @@ export interface PvDraftSettings {
 }
 
 interface MapControlsPanelProps {
+  /** Compact (phone/tablet) layout: bottom sheet instead of a left sidebar. */
+  compact: boolean;
   collapsed: boolean;
   onToggleCollapsed: () => void;
   locale: Locale;
@@ -64,7 +72,14 @@ interface MapControlsPanelProps {
   onChangeResolution: (res: TerrainResolutionOption) => void;
   terrain: TerrainDataset | null;
   isDownloading: boolean;
-  downloadProgress: { loaded: number; total: number };
+  downloadProgress: TerrainBuildProgress;
+  calcArea: MercatorBounds | null;
+  isDrawingArea: boolean;
+  onToggleDrawArea: () => void;
+  onClearArea: () => void;
+  cachedTileCount: number | null;
+  cacheUsageMb: number | null;
+  onClearCache: () => void;
   downloadError: string | null;
   onDownloadTerrain: () => void;
   onZoomToMinAnalysis: () => void;
@@ -78,7 +93,7 @@ interface MapControlsPanelProps {
   onToggleCalcGrid: () => void;
   overlayOpacity: number;
   onChangeOverlayOpacity: (val: number) => void;
-  annualBakeProgress: { active: boolean; step: number; total: number };
+  annualBakeProgress: BakeProgress;
 
   // PV Builder Props
   pvArrays: SolarPanelArray[];
@@ -105,6 +120,7 @@ const LOCALES: Array<{ id: Locale; label: string; title: string }> = [
 ];
 
 export function MapControlsPanel({
+  compact,
   collapsed,
   onToggleCollapsed,
   locale,
@@ -128,6 +144,13 @@ export function MapControlsPanel({
   terrain,
   isDownloading,
   downloadProgress,
+  calcArea,
+  isDrawingArea,
+  onToggleDrawArea,
+  onClearArea,
+  cachedTileCount,
+  cacheUsageMb,
+  onClearCache,
   downloadError,
   onDownloadTerrain,
   onZoomToMinAnalysis,
@@ -158,7 +181,16 @@ export function MapControlsPanel({
   onPvAdjustEnd,
   onPvSnapshotForStep,
 }: MapControlsPanelProps) {
-  const zoomReady = currentZoom >= minAnalysisZoom;
+  // A drawn area can be downloaded from any zoom; the visible-map mode needs a close-up view.
+  const zoomReady = currentZoom >= minAnalysisZoom || Boolean(calcArea);
+
+  const downloadFraction = downloadProgress.fraction;
+  const downloadPhaseLabel =
+    downloadProgress.phase === 'mosaic'
+      ? t.processingMosaic
+      : downloadProgress.phase === 'smoothing'
+      ? t.processingSmoothing
+      : t.downloadingDem(downloadProgress.loaded, downloadProgress.total);
   const selectedArray = selectedArrayId
     ? pvArrays.find((a) => a.id === selectedArrayId) ?? null
     : null;
@@ -171,6 +203,20 @@ export function MapControlsPanel({
       onUpdatePvDraft(patch);
     }
   };
+
+  if (collapsed && compact) {
+    return (
+      <button
+        type="button"
+        onClick={onToggleCollapsed}
+        aria-label={t.expandPanel}
+        className="absolute left-2 top-2 z-20 h-10 px-3 bg-white border border-slate-200 rounded-xl shadow-md flex items-center gap-2 text-xs font-semibold text-slate-800 active:bg-slate-50"
+      >
+        <Layers className="w-4 h-4 text-sky-600" />
+        <span>{t.expandPanel}</span>
+      </button>
+    );
+  }
 
   if (collapsed) {
     return (
@@ -234,7 +280,13 @@ export function MapControlsPanel({
   ];
 
   return (
-    <aside className="absolute left-4 top-4 bottom-16 z-20 w-[356px] max-w-[calc(100vw-2rem)] bg-white border border-slate-200 rounded-xl shadow-sm flex flex-col overflow-hidden">
+    <aside
+      className={`absolute z-30 bg-white border border-slate-200 rounded-xl flex flex-col overflow-hidden ${
+        compact
+          ? 'inset-x-2 bottom-2 max-h-[72%] shadow-xl'
+          : 'left-4 top-4 bottom-16 z-20 w-[356px] max-w-[calc(100vw-2rem)] shadow-sm'
+      }`}
+    >
       {/* Header with Mode Tabs & Dedicated Language Switcher */}
       <div className="px-3.5 py-2.5 border-b border-slate-200 space-y-2 shrink-0">
         <div className="flex items-start justify-between gap-2">
@@ -252,7 +304,7 @@ export function MapControlsPanel({
               title={t.collapsePanel}
               className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
             >
-              <ChevronLeft className="w-4 h-4" />
+              {compact ? <ChevronDown className="w-5 h-5" /> : <ChevronLeft className="w-4 h-4" />}
             </button>
           </div>
         </div>
@@ -313,7 +365,7 @@ export function MapControlsPanel({
       </div>
 
       {/* Scrollable Body */}
-      <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 space-y-3.5">
         {/* PV Builder Section (Shown prominently when in build_pv mode, or when arrays exist) */}
         {workspaceMode === 'build_pv' && (
           <>
@@ -760,7 +812,39 @@ export function MapControlsPanel({
             ))}
           </div>
 
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={isDownloading}
+              onClick={onToggleDrawArea}
+              className={`flex-1 h-8 px-2.5 text-xs font-semibold rounded-lg border flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 ${
+                isDrawingArea
+                  ? 'bg-amber-500 text-white border-amber-500 hover:bg-amber-600'
+                  : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <SquareDashedMousePointer className="w-3.5 h-3.5" />
+              <span>{isDrawingArea ? t.drawAreaCancelBtn : t.drawAreaBtn}</span>
+            </button>
+            {calcArea && !isDrawingArea && (
+              <button
+                type="button"
+                disabled={isDownloading}
+                onClick={onClearArea}
+                title={t.clearAreaBtn}
+                aria-label={t.clearAreaBtn}
+                className="h-8 w-8 shrink-0 flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
           <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 grid grid-cols-2 gap-y-1 gap-x-2 text-[11px]">
+            <div className="text-slate-500">{t.calcAreaLabel}</div>
+            <div className="text-right font-medium text-slate-800">
+              {calcArea ? t.calcAreaCustom : t.calcAreaViewport}
+            </div>
             <div className="text-slate-500">{t.visibleArea}</div>
             <div className="font-mono text-slate-800 text-right tabular-nums">
               {downloadEstimate.widthKm.toFixed(1)}×{downloadEstimate.heightKm.toFixed(1)} km
@@ -769,6 +853,14 @@ export function MapControlsPanel({
             <div className="font-mono font-semibold text-slate-800 text-right tabular-nums">
               {downloadEstimate.tileCount} {t.tilesUnit} (~{downloadEstimate.estimatedMb.toFixed(1)} MB)
             </div>
+            {cachedTileCount !== null && cachedTileCount > 0 && (
+              <>
+                <div className="text-slate-500" />
+                <div className="font-mono text-emerald-700 text-right tabular-nums">
+                  {t.tilesCachedInfo(cachedTileCount, downloadEstimate.tileCount)}
+                </div>
+              </>
+            )}
             <div className="text-slate-500">
               {t.gridSquaresLabel} ({resolutionMeters} m)
             </div>
@@ -800,12 +892,30 @@ export function MapControlsPanel({
               <Download className="w-3.5 h-3.5" />
               <span>
                 {isDownloading
-                  ? t.downloadingDem(downloadProgress.loaded, downloadProgress.total)
+                  ? downloadPhaseLabel
                   : terrain
-                  ? t.redownloadTerrain
+                  ? calcArea
+                    ? t.redownloadTerrainArea
+                    : t.redownloadTerrain
+                  : calcArea
+                  ? t.downloadTerrainArea
                   : t.downloadTerrain}
               </span>
             </button>
+          )}
+
+          {isDownloading && (
+            <ProgressBar
+              value={downloadFraction}
+              label={downloadPhaseLabel}
+              detail={`${Math.round(downloadFraction * 100)}%`}
+            />
+          )}
+
+          {!isDownloading && terrain && downloadProgress.fromCache > 0 && (
+            <div className="text-[11px] text-emerald-700">
+              {t.downloadedFromCache(downloadProgress.fromCache, downloadProgress.total)}
+            </div>
           )}
 
           {downloadError && (
@@ -828,6 +938,20 @@ export function MapControlsPanel({
               <div className="font-mono text-slate-800 text-right tabular-nums">
                 {(terrain.sampleCount / 1000).toFixed(0)} {t.samplesUnitK}
               </div>
+            </div>
+          )}
+
+          {cacheUsageMb !== null && (
+            <div className="flex items-center justify-between text-[11px] text-slate-500">
+              <span>{t.cacheUsageLabel(cacheUsageMb.toFixed(1))}</span>
+              <button
+                type="button"
+                onClick={onClearCache}
+                disabled={isDownloading || cacheUsageMb <= 0}
+                className="font-medium text-slate-600 hover:text-slate-900 underline-offset-2 hover:underline disabled:opacity-40 disabled:no-underline"
+              >
+                {t.clearCacheBtn}
+              </button>
             </div>
           )}
         </section>
@@ -869,8 +993,19 @@ export function MapControlsPanel({
             </div>
 
             {annualBakeProgress.active ? (
-              <div className="text-[11px] font-mono text-sky-700 bg-sky-50 border border-sky-200 rounded-md px-2.5 py-1.5">
-                {t.bakingAnnualProgress(annualBakeProgress.step, annualBakeProgress.total)}
+              <div className="bg-sky-50 border border-sky-200 rounded-md px-2.5 py-2">
+                <ProgressBar
+                  value={
+                    annualBakeProgress.stage === 'cache'
+                      ? 0
+                      : annualBakeProgress.step / annualBakeProgress.total
+                  }
+                  label={
+                    annualBakeProgress.stage === 'cache'
+                      ? t.annualCacheLookup
+                      : t.bakingAnnualProgress(annualBakeProgress.step, annualBakeProgress.total)
+                  }
+                />
               </div>
             ) : terrain && solarOverlayMode !== 'none' ? (
               <div className="text-[11px] font-mono text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md px-2.5 py-1">

@@ -13,6 +13,7 @@ import type {
   SolarPosition,
   TerrainDataset,
   WorkspaceMode,
+  BakeProgress,
 } from '../types/solar';
 import {
   MAX_MERC,
@@ -27,7 +28,8 @@ import {
   GpuSolarBaker,
   createHeightDataTexture,
 } from '../utils/gpuSolarCompute';
-import { basemapFallbackUrl, basemapTileUrl } from '../utils/remoteTiles';
+import { getDailyBake, loadAnnualBake, putDailyBake, saveAnnualBake } from '../utils/bakeCache';
+import { getBasemapTileBlob } from '../utils/tileCache';
 import { isPointDirectlyLit, sampleTerrainElevation } from '../utils/solarMath';
 import type { PvDraftSettings } from './MapControlsPanel';
 import { SunCompassHud } from './SunCompassHud';
@@ -80,7 +82,14 @@ interface SolarTerrainViewportProps {
   onPvAdjustEnd?: () => void;
   pvComparisonSummary?: PvComparisonSummary | null;
   isAdjustingPv?: boolean;
-  onAnnualBakeProgress?: (progress: { active: boolean; step: number; total: number }) => void;
+  onAnnualBakeProgress?: (progress: BakeProgress) => void;
+  /** Calculation area chosen by the user (null = use the visible map). */
+  areaBounds: MercatorBounds | null;
+  isDrawingArea: boolean;
+  onAreaDrawn: (bounds: MercatorBounds) => void;
+  onCancelDrawArea: () => void;
+  /** Compact (phone/tablet) layout. */
+  compact: boolean;
 }
 
 interface TileEntry {
@@ -163,6 +172,8 @@ uniform float uCellSizeMeters;
 uniform float uStepDistMeters;
 uniform float uZoomActive;
 uniform float uDesaturateBasemap;
+uniform vec4 uAreaBoundsMerc; // user-drawn calculation area: minX, maxX, minY, maxY
+uniform float uAreaActive; // 0 = none, 1 = selected, 2 = being drawn
 
 ${GLSL_HEIGHT_SAMPLER}
 
@@ -297,6 +308,31 @@ void main() {
     }
   }
 
+  if (uAreaActive > 0.5) {
+    // Signed distance (meters) to the drawn rectangle: negative inside, positive outside.
+    vec2 areaCenter = vec2(
+      (uAreaBoundsMerc.x + uAreaBoundsMerc.y) * 0.5,
+      (uAreaBoundsMerc.z + uAreaBoundsMerc.w) * 0.5
+    );
+    vec2 areaHalf = vec2(
+      (uAreaBoundsMerc.y - uAreaBoundsMerc.x) * 0.5,
+      (uAreaBoundsMerc.w - uAreaBoundsMerc.z) * 0.5
+    );
+    vec2 q = abs(vMercPos - areaCenter) - areaHalf;
+    float sdMerc = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0);
+    float mercPerPx = max(length(dFdx(vMercPos)), length(dFdy(vMercPos)));
+    float halfWidth = mercPerPx * 1.7;
+    float edge = 1.0 - smoothstep(halfWidth, halfWidth + mercPerPx * 1.2, abs(sdMerc));
+    vec3 areaColor = vec3(0.96, 0.58, 0.04);
+
+    if (sdMerc > 0.0) {
+      baseColor = mix(baseColor, vec3(0.05, 0.08, 0.14), 0.32);
+    } else if (uAreaActive > 1.5) {
+      baseColor = mix(baseColor, areaColor, 0.10);
+    }
+    baseColor = mix(baseColor, areaColor, edge * 0.95);
+  }
+
   gl_FragColor = vec4(baseColor, 1.0);
 }
 `;
@@ -403,6 +439,9 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
     heightKm: 10,
   }));
   const [hoverInfo, setHoverInfo] = useState<HoverSolarReadout | null>(null);
+  const [areaHud, setAreaHud] = useState<{ screenX: number; screenY: number; text: string } | null>(
+    null
+  );
   const [hoveredGizmo, setHoveredGizmo] = useState<GizmoHandleKind | null>(null);
   const [dragHud, setDragHud] = useState<{
     screenX: number;
@@ -442,7 +481,13 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
     lastDayBaked: number;
     lastTerrainId: string | null;
     annualBakeCancel: number;
+    /** Terrain id the annual bake is currently running for (prevents restarts). */
+    annualBakeTerrainId: string | null;
+    /** Textures re-created from cached pixels (disposed when replaced). */
+    dailyCachedTex: THREE.Texture | null;
+    annualCachedTex: THREE.Texture | null;
     requestRender: () => void;
+    clearDraftArea: () => void;
     rebuildElevationPoints: () => void;
     rebuildPvArrays: () => void;
     rebuildPvGhost: () => void;
@@ -457,6 +502,10 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
+
+    // Calculation-area drawing state (declared early: used by the render loop).
+    let draftArea: MercatorBounds | null = null;
+    let areaDragStart: { x: number; y: number } | null = null;
 
     const isSoftwareGl = (() => {
       try {
@@ -1102,6 +1151,8 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
               uStepDistMeters: { value: 80 },
               uZoomActive: { value: 1 },
               uDesaturateBasemap: { value: basemapStyle === 'osm_mono' ? 1.0 : 0.0 },
+              uAreaBoundsMerc: { value: new THREE.Vector4() },
+              uAreaActive: { value: 0 },
             },
           });
 
@@ -1152,9 +1203,6 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
             }
 
             const loader = new THREE.TextureLoader();
-            // Required so the cross-origin tile can be uploaded to WebGL.
-            loader.setCrossOrigin('anonymous');
-            const fallbackUrl = basemapFallbackUrl(tileStyleKey, tileZ, tx, ty);
             const onTileLoaded = (tex: THREE.Texture) => {
                 if (entry!.disposed) {
                   tex.dispose();
@@ -1173,18 +1221,28 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
                 mat.uniforms.uHasBasemap.value = 1;
                 requestRender();
             };
-            loader.load(
-              basemapTileUrl(tileStyleKey, tileZ, tx, ty),
-              onTileLoaded,
-              undefined,
-              () => {
-                if (fallbackUrl && !entry!.disposed) {
-                  loader.load(fallbackUrl, onTileLoaded, undefined, () => {
-                    // Ignore failed tile quietly
-                  });
+            // Served from IndexedDB when cached; otherwise fetched once and stored.
+            void getBasemapTileBlob(
+              tileStyleKey,
+              tileZ,
+              tx,
+              ty,
+              () => entry!.disposed
+            ).then((blob) => {
+              if (!blob || entry!.disposed) return;
+              const objectUrl = URL.createObjectURL(blob);
+              loader.load(
+                objectUrl,
+                (tex) => {
+                  URL.revokeObjectURL(objectUrl);
+                  onTileLoaded(tex);
+                },
+                undefined,
+                () => {
+                  URL.revokeObjectURL(objectUrl);
                 }
-              }
-            );
+              );
+            });
           }
         }
       }
@@ -1217,6 +1275,19 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
         u.uCellSizeMeters.value = terrain ? terrain.cellSizeMeters : 100;
         u.uZoomActive.value = zoomOk;
         u.uDesaturateBasemap.value = basemapStyle === 'osm_mono' ? 1.0 : 0.0;
+
+        const areaBounds = draftArea ?? propsRef.current.areaBounds;
+        if (areaBounds) {
+          u.uAreaBoundsMerc.value.set(
+            areaBounds.minX,
+            areaBounds.maxX,
+            areaBounds.minY,
+            areaBounds.maxY
+          );
+          u.uAreaActive.value = areaDragStart ? 2.0 : 1.0;
+        } else {
+          u.uAreaActive.value = 0.0;
+        }
 
         if (terrain && eng.heightTex) {
           u.uHasTerrain.value = 1.0;
@@ -1889,6 +1960,9 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
       lastDayBaked: -1,
       lastTerrainId: null,
       annualBakeCancel: 0,
+      annualBakeTerrainId: null,
+      dailyCachedTex: null,
+      annualCachedTex: null,
       requestRender,
       rebuildElevationPoints,
       rebuildPvArrays,
@@ -1897,6 +1971,11 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
       syncCameraFromState,
       setPitchTarget: (is3D: boolean) => {
         pitchTarget = is3D ? 0.88 : 0.002;
+        requestRender();
+      },
+      clearDraftArea: () => {
+        if (areaDragStart) return;
+        draftArea = null;
         requestRender();
       },
       zoomBy: (deltaZ: number) => {
@@ -2077,6 +2156,7 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      if (areaDragStart || propsRef.current.isDrawingArea) return;
       if (activeGizmoDrag) {
         activeGizmoDrag = null;
         controls.enabled = true;
@@ -2148,7 +2228,12 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && propsRef.current.isPlacingPv) {
+      if (e.key !== 'Escape') return;
+      if (areaDragStart) {
+        cancelAreaDrag();
+      } else if (propsRef.current.isDrawingArea) {
+        propsRef.current.onCancelDrawArea();
+      } else if (propsRef.current.isPlacingPv) {
         propsRef.current.onCancelPlaceGhost();
       }
     };
@@ -2171,6 +2256,10 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
     const onPointerMove = (e: PointerEvent) => {
       const eng = engineRef.current;
       if (!eng) return;
+      if (propsRef.current.isDrawingArea) {
+        setHoverInfo(null);
+        return;
+      }
       const rect = renderer.domElement.getBoundingClientRect();
       const screenX = e.clientX - rect.left;
       const screenY = e.clientY - rect.top;
@@ -2407,6 +2496,119 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
       }
     };
 
+    // --- Calculation-area drawing: drag a rectangle on the map -----------------
+    const MIN_AREA_METERS = 300;
+
+    const boundsFromPoints = (ax: number, ay: number, bx: number, by: number): MercatorBounds => ({
+      minX: Math.min(ax, bx),
+      maxX: Math.max(ax, bx),
+      minY: Math.min(ay, by),
+      maxY: Math.max(ay, by),
+    });
+
+    const areaSizeMeters = (b: MercatorBounds) => {
+      const { lat } = mercatorToLatLon((b.minX + b.maxX) * 0.5, (b.minY + b.maxY) * 0.5);
+      const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
+      return {
+        widthM: (b.maxX - b.minX) * cosLat,
+        heightM: (b.maxY - b.minY) * cosLat,
+      };
+    };
+
+    const endAreaDrag = (pointerId: number) => {
+      window.removeEventListener('pointermove', onAreaPointerMove);
+      window.removeEventListener('pointerup', onAreaPointerUp);
+      window.removeEventListener('pointercancel', onAreaPointerCancel);
+      try {
+        if (renderer.domElement.hasPointerCapture(pointerId)) {
+          renderer.domElement.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Ignore release error
+      }
+      areaDragStart = null;
+      setAreaHud(null);
+    };
+
+    let areaPointerId = -1;
+
+    const onAreaPointerDown = (e: PointerEvent) => {
+      if (!propsRef.current.isDrawingArea || e.button !== 0) return;
+      if (e.target !== renderer.domElement) return;
+      const hit = raycastTerrainOrGround(e.clientX, e.clientY);
+      if (!hit) return;
+
+      // Capture phase on the container: stops MapControls from starting a pan.
+      e.stopPropagation();
+      e.preventDefault();
+
+      areaPointerId = e.pointerId;
+      areaDragStart = { x: hit.mercX, y: hit.mercY };
+      draftArea = boundsFromPoints(hit.mercX, hit.mercY, hit.mercX, hit.mercY);
+      try {
+        renderer.domElement.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore capture error
+      }
+      setHoverInfo(null);
+      window.addEventListener('pointermove', onAreaPointerMove);
+      window.addEventListener('pointerup', onAreaPointerUp);
+      window.addEventListener('pointercancel', onAreaPointerCancel);
+      requestRender();
+    };
+
+    function onAreaPointerMove(e: PointerEvent) {
+      if (!areaDragStart) return;
+      const hit = raycastTerrainOrGround(e.clientX, e.clientY);
+      if (!hit) return;
+      draftArea = boundsFromPoints(areaDragStart.x, areaDragStart.y, hit.mercX, hit.mercY);
+      const { widthM, heightM } = areaSizeMeters(draftArea);
+      const rect = renderer.domElement.getBoundingClientRect();
+      setAreaHud({
+        screenX: e.clientX - rect.left,
+        screenY: e.clientY - rect.top,
+        text: `${(widthM / 1000).toFixed(1)} × ${(heightM / 1000).toFixed(1)} km`,
+      });
+      requestRender();
+    }
+
+    function onAreaPointerUp(e: PointerEvent) {
+      if (!areaDragStart) return;
+      const finished = draftArea;
+      endAreaDrag(e.pointerId);
+
+      if (finished) {
+        const { widthM, heightM } = areaSizeMeters(finished);
+        if (widthM >= MIN_AREA_METERS && heightM >= MIN_AREA_METERS) {
+          const cap = MAX_MERC * 0.99;
+          // Keep the drawn rectangle displayed until the new prop arrives (cleared in an effect).
+          draftArea = {
+            minX: Math.max(-cap, finished.minX),
+            maxX: Math.min(cap, finished.maxX),
+            minY: Math.max(-cap, finished.minY),
+            maxY: Math.min(cap, finished.maxY),
+          };
+          propsRef.current.onAreaDrawn(draftArea);
+        } else {
+          draftArea = null;
+        }
+      }
+      requestRender();
+    }
+
+    function onAreaPointerCancel() {
+      cancelAreaDrag();
+    }
+
+    function cancelAreaDrag() {
+      if (!areaDragStart) return;
+      endAreaDrag(areaPointerId);
+      draftArea = null;
+      requestRender();
+    }
+
+    container.addEventListener('pointerdown', onAreaPointerDown, true);
+
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
     renderer.domElement.addEventListener('pointercancel', onPointerCancel);
@@ -2435,6 +2637,10 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
       if (camNotifyTimer !== null) window.clearTimeout(camNotifyTimer);
       window.removeEventListener('resize', onResize);
       window.removeEventListener('keydown', onKeyDown);
+      container.removeEventListener('pointerdown', onAreaPointerDown, true);
+      window.removeEventListener('pointermove', onAreaPointerMove);
+      window.removeEventListener('pointerup', onAreaPointerUp);
+      window.removeEventListener('pointercancel', onAreaPointerCancel);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('pointercancel', onPointerCancel);
@@ -2509,11 +2715,27 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
 
     const { terrain, dayOfYear, solarOverlayMode } = props;
 
+    const stopAnnualBake = () => {
+      if (eng.annualBakeCancel) {
+        cancelAnimationFrame(eng.annualBakeCancel);
+        eng.annualBakeCancel = 0;
+      }
+      if (eng.annualBakeTerrainId !== null) {
+        eng.annualBakeTerrainId = null;
+        props.onAnnualBakeProgress?.({ active: false, step: 0, total: 12, stage: 'gpu' });
+      }
+    };
+
     if (!terrain) {
+      stopAnnualBake();
       if (eng.heightTex) {
         eng.heightTex.dispose();
         eng.heightTex = null;
       }
+      eng.dailyCachedTex?.dispose();
+      eng.annualCachedTex?.dispose();
+      eng.dailyCachedTex = null;
+      eng.annualCachedTex = null;
       eng.dailySunTex = null;
       eng.annualSunTex = null;
       eng.dailyHoursGrid = null;
@@ -2525,9 +2747,14 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
 
     const terrainChanged = eng.lastTerrainId !== terrain.id;
     if (terrainChanged) {
+      stopAnnualBake();
       eng.lastTerrainId = terrain.id;
       eng.heightTex?.dispose();
       eng.heightTex = createHeightDataTexture(terrain);
+      eng.dailyCachedTex?.dispose();
+      eng.annualCachedTex?.dispose();
+      eng.dailyCachedTex = null;
+      eng.annualCachedTex = null;
       eng.dailySunTex = null;
       eng.annualSunTex = null;
       eng.dailyHoursGrid = null;
@@ -2544,47 +2771,99 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
       }
     }
 
+    // Daily map: a single GPU pass. Recently computed days are kept in memory.
     if (eng.heightTex && (solarOverlayMode === 'daily' || eng.lastDayBaked !== dayOfYear)) {
-      eng.dailySunTex = eng.baker.bakeDaily(eng.renderer, terrain, eng.heightTex, dayOfYear);
-      eng.dailyHoursGrid = eng.baker.readDailyHoursGrid(eng.renderer);
+      const memo = getDailyBake(terrain.id, dayOfYear);
+      if (memo) {
+        const tex = GpuSolarBaker.textureFromPixels(memo.pixels.slice(), memo.size);
+        eng.dailyCachedTex?.dispose();
+        eng.dailyCachedTex = tex;
+        eng.dailySunTex = tex;
+        eng.dailyHoursGrid = GpuSolarBaker.decodeDailyGrid(memo.pixels, memo.size);
+      } else {
+        eng.baker.bakeDaily(eng.renderer, terrain, eng.heightTex, dayOfYear);
+        const baked = eng.baker.readDailyPixels(eng.renderer);
+        putDailyBake(terrain.id, dayOfYear, baked);
+        eng.dailySunTex = eng.baker.dailyTexture;
+        eng.dailyHoursGrid = GpuSolarBaker.decodeDailyGrid(baked.pixels, baked.size);
+      }
       eng.lastDayBaked = dayOfYear;
     }
 
-    if (solarOverlayMode === 'annual' && eng.heightTex && !eng.annualSunTex) {
-      if (eng.annualBakeCancel) {
-        cancelAnimationFrame(eng.annualBakeCancel);
-      }
-      let monthIdx = 0;
-      const stepBake = () => {
-        if (!engineRef.current || engineRef.current.lastTerrainId !== terrain.id || !engineRef.current.heightTex) {
-          props.onAnnualBakeProgress?.({ active: false, step: 0, total: 12 });
+    // Annual map: 12 GPU passes. Reuse a stored result when this exact terrain was baked before.
+    if (
+      solarOverlayMode === 'annual' &&
+      eng.heightTex &&
+      !eng.annualSunTex &&
+      eng.annualBakeTerrainId !== terrain.id
+    ) {
+      const terrainId = terrain.id;
+      eng.annualBakeTerrainId = terrainId;
+      const stillCurrent = () =>
+        engineRef.current !== null &&
+        engineRef.current.lastTerrainId === terrainId &&
+        engineRef.current.annualBakeTerrainId === terrainId &&
+        engineRef.current.heightTex !== null;
+
+      props.onAnnualBakeProgress?.({ active: true, step: 0, total: 12, stage: 'cache' });
+
+      void loadAnnualBake(terrainId).then((stored) => {
+        if (!stillCurrent()) return;
+        const cur = engineRef.current!;
+
+        if (stored) {
+          const tex = GpuSolarBaker.textureFromPixels(stored.pixels.slice(), stored.size);
+          cur.annualCachedTex?.dispose();
+          cur.annualCachedTex = tex;
+          cur.annualSunTex = tex;
+          cur.annualHoursGrid = GpuSolarBaker.decodeAnnualGrid(stored.pixels, stored.size);
+          cur.annualBakeTerrainId = null;
+          props.onAnnualBakeProgress?.({ active: false, step: 12, total: 12, stage: 'cache' });
+          cur.requestRender();
           return;
         }
-        props.onAnnualBakeProgress?.({ active: true, step: monthIdx + 1, total: 12 });
-        const tex = engineRef.current.baker.bakeAnnualMonthStep(
-          engineRef.current.renderer,
-          terrain,
-          engineRef.current.heightTex,
-          monthIdx
-        );
-        monthIdx++;
-        if (monthIdx < 12) {
-          engineRef.current.annualBakeCancel = requestAnimationFrame(stepBake);
-        } else {
-          engineRef.current.annualSunTex = tex;
-          engineRef.current.annualHoursGrid = engineRef.current.baker.readAnnualHoursGrid(
-            engineRef.current.renderer,
-            11
-          );
-          props.onAnnualBakeProgress?.({ active: false, step: 12, total: 12 });
-          engineRef.current.requestRender();
-        }
-      };
-      eng.annualBakeCancel = requestAnimationFrame(stepBake);
+
+        let monthIdx = 0;
+        const stepBake = () => {
+          if (!stillCurrent()) {
+            props.onAnnualBakeProgress?.({ active: false, step: 0, total: 12, stage: 'gpu' });
+            return;
+          }
+          const e = engineRef.current!;
+          const tex = e.baker.bakeAnnualMonthStep(e.renderer, terrain, e.heightTex!, monthIdx);
+          // Wait for the GPU so the reported progress reflects finished work.
+          GpuSolarBaker.finish(e.renderer);
+          monthIdx++;
+          props.onAnnualBakeProgress?.({ active: true, step: monthIdx, total: 12, stage: 'gpu' });
+
+          if (monthIdx < 12) {
+            e.annualBakeCancel = requestAnimationFrame(stepBake);
+          } else {
+            const baked = e.baker.readAnnualPixels(e.renderer, 11);
+            e.annualSunTex = tex;
+            e.annualHoursGrid = GpuSolarBaker.decodeAnnualGrid(baked.pixels, baked.size);
+            e.annualBakeTerrainId = null;
+            e.annualBakeCancel = 0;
+            props.onAnnualBakeProgress?.({ active: false, step: 12, total: 12, stage: 'gpu' });
+            e.requestRender();
+            void saveAnnualBake(terrainId, baked);
+          }
+        };
+        props.onAnnualBakeProgress?.({ active: true, step: 0, total: 12, stage: 'gpu' });
+        cur.annualBakeCancel = requestAnimationFrame(stepBake);
+      });
     }
 
     eng.requestRender();
   }, [props.terrain, props.dayOfYear, props.solarOverlayMode]);
+
+  // Calculation area changed from outside (drawn, cleared, loaded): refresh the outline.
+  useEffect(() => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    eng.clearDraftArea();
+    eng.requestRender();
+  }, [props.areaBounds, props.isDrawingArea]);
 
   // Rebuild elevation sample points
   useEffect(() => {
@@ -2689,7 +2968,9 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
       <div
         ref={mountRef}
         className={`w-full h-full ${
-          dragHud
+          props.isDrawingArea
+            ? 'cursor-crosshair'
+            : dragHud
             ? 'cursor-grabbing'
             : hoveredGizmo
             ? 'cursor-grab'
@@ -2708,8 +2989,39 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
         dayOfYear={props.dayOfYear}
         solarPosition={props.solarPosition}
         t={props.t}
-        leftOffsetClass={props.controlsCollapsed ? 'left-[154px]' : 'left-[384px]'}
+        leftOffsetClass={
+          props.compact ? 'left-[160px]' : props.controlsCollapsed ? 'left-[154px]' : 'left-[384px]'
+        }
       />
+
+      {/* Calculation-area drawing hint + live size label */}
+      {props.isDrawingArea && (
+        <div
+          className={`absolute z-30 left-1/2 -translate-x-1/2 w-[min(32rem,calc(100%-1rem))] flex items-center gap-2 bg-amber-50 border border-amber-300 text-amber-950 rounded-lg pl-3 pr-1.5 py-1.5 text-xs font-medium shadow-md ${
+            props.compact ? 'top-14' : 'top-4'
+          }`}
+        >
+          <span className="flex-1">{props.t.drawAreaBanner}</span>
+          <button
+            type="button"
+            onClick={props.onCancelDrawArea}
+            className="shrink-0 h-7 px-2.5 rounded-md bg-amber-500 text-white font-semibold active:bg-amber-600"
+          >
+            {props.t.drawAreaCancelBtn}
+          </button>
+        </div>
+      )}
+      {areaHud && (
+        <div
+          className="pointer-events-none absolute z-30 bg-slate-900/92 text-amber-300 rounded-md px-2 py-1 text-[11px] font-mono font-semibold shadow-lg border border-slate-700/80"
+          style={{
+            left: `${Math.max(12, areaHud.screenX + 16)}px`,
+            top: `${Math.max(58, areaHud.screenY + 28)}px`,
+          }}
+        >
+          {areaHud.text}
+        </div>
+      )}
 
       {/* Active Ghost / Move Mode Top Hint Banner */}
       {(props.isPlacingPv || props.movingArrayId) && (
@@ -2829,10 +3141,15 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
 
       {/* Bottom Map Telemetry & Zoom Controls */}
       <div
-        className={`absolute bottom-3 z-20 flex items-center gap-2 bg-white border border-slate-200 rounded-xl px-3 py-1.5 shadow-sm text-xs text-slate-700 whitespace-nowrap ${
-          props.hasRightPanelOpen ? 'left-4' : 'left-1/2 -translate-x-1/2'
+        className={`absolute z-20 flex items-center gap-2 bg-white border border-slate-200 rounded-xl px-3 py-1.5 shadow-sm text-xs text-slate-700 whitespace-nowrap ${
+          props.compact
+            ? 'top-2 right-2'
+            : props.hasRightPanelOpen
+            ? 'bottom-3 left-4'
+            : 'bottom-3 left-1/2 -translate-x-1/2'
         }`}
       >
+        <div className={props.compact ? 'hidden' : 'contents'}>
         <span className="font-semibold text-slate-900 max-w-[130px] truncate">
           {props.activePlaceLabel}
         </span>
@@ -2869,19 +3186,28 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
             </>
           )}
         <span className="text-slate-300">|</span>
+        </div>
         <span className="font-mono tabular-nums">
           Zoom <strong className="text-slate-900">{hudCamera.zoom.toFixed(1)}</strong>
         </span>
         <span
           className={`text-slate-300 ${
-            props.hasRightPanelOpen ? 'hidden xl:inline' : 'hidden sm:inline'
+            props.compact
+              ? 'hidden'
+              : props.hasRightPanelOpen
+              ? 'hidden xl:inline'
+              : 'hidden sm:inline'
           }`}
         >
           |
         </span>
         <span
           className={`font-mono text-slate-500 tabular-nums ${
-            props.hasRightPanelOpen ? 'hidden xl:inline' : 'hidden sm:inline'
+            props.compact
+              ? 'hidden'
+              : props.hasRightPanelOpen
+              ? 'hidden xl:inline'
+              : 'hidden sm:inline'
           }`}
         >
           {hudCamera.widthKm.toFixed(1)}×{hudCamera.heightKm.toFixed(1)} km (~

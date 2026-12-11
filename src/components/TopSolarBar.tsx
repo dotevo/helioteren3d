@@ -98,9 +98,9 @@ export function TopSolarBar({
   ];
 
   return (
-    <header className="relative z-30 h-14 bg-white border-b border-slate-200 px-3 lg:px-4 flex items-center justify-between gap-2 lg:gap-4 shrink-0">
+    <header className="relative z-30 bg-white border-b border-slate-200 px-3 lg:px-4 py-2 lg:py-0 lg:h-14 flex flex-wrap lg:flex-nowrap items-center justify-between gap-x-2 gap-y-1.5 lg:gap-4 shrink-0">
       {/* Zone 1: Brand + Location Search */}
-      <div className="flex items-center gap-2.5 lg:gap-3 shrink-0">
+      <div className="flex items-center gap-2.5 lg:gap-3 min-w-0 flex-1 lg:flex-none lg:shrink-0">
         <div className="flex items-center gap-1.5 whitespace-nowrap shrink-0">
           <Sun className="w-5 h-5 text-amber-500 shrink-0" />
           <span className="text-sm lg:text-base font-bold tracking-tight text-slate-900">
@@ -108,7 +108,7 @@ export function TopSolarBar({
           </span>
         </div>
 
-        <div ref={searchWrapRef} className="relative hidden md:block w-44 lg:w-56 xl:w-64 shrink-0">
+        <div ref={searchWrapRef} className="relative block flex-1 min-w-0 lg:flex-none lg:w-56 xl:w-64 lg:shrink-0">
           <form onSubmit={handleSearch} className="relative flex items-center">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none" />
             <input
@@ -122,7 +122,7 @@ export function TopSolarBar({
           </form>
 
           {dropdownOpen && (
-            <div className="absolute left-0 w-72 top-9 bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden z-50">
+            <div className="absolute left-0 w-[min(18rem,calc(100vw-1.5rem))] top-9 bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden z-50">
               {searching && (
                 <div className="px-3 py-2 text-xs text-slate-500">{t.searchingOsm}</div>
               )}
@@ -175,7 +175,7 @@ export function TopSolarBar({
       </div>
 
       {/* Zone 2: Date & Time Sliders */}
-      <div className="flex items-center gap-2.5 lg:gap-4 min-w-0 justify-center">
+      <div className="flex items-center gap-2 lg:gap-4 min-w-0 w-full lg:w-auto justify-between lg:justify-center">
         <div className="flex items-center gap-2 shrink-0">
           <Calendar className="w-4 h-4 text-slate-500 shrink-0 hidden sm:block" />
           <input
@@ -215,7 +215,7 @@ export function TopSolarBar({
 
         <div className="h-5 w-px bg-slate-200 shrink-0 hidden sm:block" />
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 min-w-0 flex-1 lg:flex-none lg:shrink-0 justify-end">
           <button
             type="button"
             onClick={onTogglePlay}
@@ -233,7 +233,7 @@ export function TopSolarBar({
             value={hour}
             onChange={(e) => onChangeHour(Number(e.target.value))}
             aria-label={t.hourAria}
-            className="solar-range w-24 sm:w-28 xl:w-36 shrink-0"
+            className="solar-range flex-1 min-w-0 lg:flex-none lg:w-28 xl:w-36"
           />
           <span className="text-xs sm:text-sm font-mono font-semibold text-slate-900 w-11 text-right shrink-0 tabular-nums">
             {formatHourToHHMM(hour)}
