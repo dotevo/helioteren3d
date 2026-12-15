@@ -8,9 +8,9 @@
  */
 
 const DB_NAME = 'helioteren-cache';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
-export type CacheStoreName = 'dem' | 'basemap' | 'computed';
+export type CacheStoreName = 'dem' | 'basemap' | 'computed' | 'weather';
 
 interface StoreLimits {
   /** Evict least-recently-used entries once the total payload exceeds this. */
@@ -25,6 +25,8 @@ const STORE_LIMITS: Record<CacheStoreName, StoreLimits> = {
   dem: { maxBytes: 200 * 1024 * 1024, maxAgeMs: 365 * DAY_MS },
   basemap: { maxBytes: 150 * 1024 * 1024, maxAgeMs: 14 * DAY_MS },
   computed: { maxBytes: 40 * 1024 * 1024, maxAgeMs: 365 * DAY_MS },
+  // Past-year weather never changes, so keep it for years; LRU still bounds the size.
+  weather: { maxBytes: 80 * 1024 * 1024, maxAgeMs: 3650 * DAY_MS },
 };
 
 interface CacheRecord {
@@ -261,7 +263,7 @@ export async function cacheClear(stores: CacheStoreName[] = ['dem', 'basemap', '
 }
 
 export async function cacheUsageBytes(): Promise<Record<CacheStoreName, number>> {
-  const out: Record<CacheStoreName, number> = { dem: 0, basemap: 0, computed: 0 };
+  const out: Record<CacheStoreName, number> = { dem: 0, basemap: 0, computed: 0, weather: 0 };
   try {
     const db = await openDb();
     if (!db) return out;

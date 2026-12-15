@@ -30,6 +30,10 @@ import {
   getSolarPosition,
   monthDayToDayOfYear,
 } from './utils/solarMath';
+import { getPanelRegistryVersion, usePanelRegistry } from './utils/panelRegistry';
+import { analyzeSolarPanelArrayWeather } from './utils/weatherPv';
+import { peekWeather, requestWeather, useWeatherVersion } from './utils/weatherStore';
+import { DEFAULT_WEATHER_SETTINGS, type WeatherSettings } from './utils/weatherSettings';
 import { Download, X } from 'lucide-react';
 import { ProgressBar } from './components/ProgressBar';
 import { cacheClear, cacheUsageBytes } from './utils/persistentCache';
@@ -166,8 +170,13 @@ export default function App() {
     panelRows: 2,
     panelCols: 4,
     panelType: 'monofacial',
+    panelParams: {},
+    tempOffsetC: 0,
+    mountPreset: 'open',
     groundAlbedoMode: 'auto',
   });
+  const [weatherSettings, setWeatherSettings] = useState<WeatherSettings>(DEFAULT_WEATHER_SETTINGS);
+  const weatherVersion = useWeatherVersion();
 
   // Frozen Baseline Comparison State (auto-captured on gizmo/slider grab or pinned manually)
   const [baselinePvArrays, setBaselinePvArrays] = useState<SolarPanelArray[] | null>(null);
@@ -386,6 +395,11 @@ export default function App() {
         panelRows: pvDraft.panelRows,
         panelCols: pvDraft.panelCols,
         panelType: pvDraft.panelType,
+        panelParams: { ...(pvDraft.panelParams ?? {}) },
+        tempOffsetC: pvDraft.tempOffsetC ?? 0,
+        mountPreset: pvDraft.mountPreset,
+        mountHeatRiseC: pvDraft.mountHeatRiseC,
+        mountU1: pvDraft.mountU1,
         groundAlbedoMode: pvDraft.groundAlbedoMode,
       };
 
@@ -561,29 +575,50 @@ export default function App() {
       doy: number,
       activeHr: number
     ): SolarPanelArrayAnalysis => {
-      const cacheKey = `${dataset.id}:${doy}:${activeHr.toFixed(3)}`;
+      let weatherEntry: ReturnType<typeof peekWeather>;
+      if (weatherSettings.mode === 'weather') {
+        weatherEntry = peekWeather(arr.lat, arr.lon, weatherSettings.year, weatherSettings.model);
+      }
+      const wKey =
+        weatherEntry?.status === 'ready'
+          ? `w:${weatherEntry.cell.key}:${weatherEntry.year}:${weatherEntry.model}`
+          : 'ideal';
+      const cacheKey = `${dataset.id}:${doy}:${activeHr.toFixed(3)}:${getPanelRegistryVersion()}:${wKey}`;
       const cached = pvAnalysisCacheRef.current.get(arr);
       if (cached && cached.key === cacheKey) {
         return cached.analysis;
       }
-      const analysis = analyzeSolarPanelArray(dataset, arr, doy, activeHr);
+      const analysis =
+        weatherEntry?.status === 'ready' && weatherEntry.prepared
+          ? analyzeSolarPanelArrayWeather(dataset, arr, weatherEntry.prepared, doy, activeHr)
+          : analyzeSolarPanelArray(dataset, arr, doy, activeHr);
       pvAnalysisCacheRef.current.set(arr, { key: cacheKey, analysis });
       return analysis;
     },
-    []
+    [weatherSettings]
   );
 
+  // Real-year weather: request (cache first, network second) the 1 km cell of every placed array.
+  useEffect(() => {
+    if (weatherSettings.mode !== 'weather') return;
+    for (const arr of [...pvArrays, ...(baselinePvArrays ?? [])]) {
+      requestWeather(arr.lat, arr.lon, weatherSettings.year, weatherSettings.model);
+    }
+  }, [weatherSettings, pvArrays, baselinePvArrays]);
+
   // Compute monthly, hourly & instantaneous yield for all placed PV panel arrays
+  // Re-run analyses when a panel model file is added / replaced (cache key includes the version).
+  const { version: panelRegistryVersion } = usePanelRegistry();
   const pvAnalyses = useMemo(() => {
     if (!terrain || pvArrays.length === 0) return [];
     return pvArrays.map((arr) => getCachedPvAnalysis(terrain, arr, dayOfYear, hour));
-  }, [terrain, pvArrays, dayOfYear, hour, getCachedPvAnalysis]);
+  }, [terrain, pvArrays, dayOfYear, hour, getCachedPvAnalysis, panelRegistryVersion, weatherVersion]);
 
   // Frozen baseline analyses for live visual comparison while adjusting angles/positions
   const baselinePvAnalyses = useMemo(() => {
     if (!terrain || !baselinePvArrays || baselinePvArrays.length === 0) return [];
     return baselinePvArrays.map((arr) => getCachedPvAnalysis(terrain, arr, dayOfYear, hour));
-  }, [terrain, baselinePvArrays, dayOfYear, hour, getCachedPvAnalysis]);
+  }, [terrain, baselinePvArrays, dayOfYear, hour, getCachedPvAnalysis, panelRegistryVersion, weatherVersion]);
 
   const pvComparisonSummary = useMemo<PvComparisonSummary | null>(() => {
     if (baselinePvAnalyses.length === 0 || pvAnalyses.length === 0) return null;
@@ -738,6 +773,8 @@ export default function App() {
           movingArrayId={movingArrayId}
           isPlacingPv={isPlacingPv}
           pvDraft={pvDraft}
+          weatherSettings={weatherSettings}
+          onChangeWeatherSettings={(patch) => setWeatherSettings((prev) => ({ ...prev, ...patch }))}
           onTogglePlaceGhost={handleTogglePlaceGhost}
           onUpdatePvDraft={(patch) => setPvDraft((prev) => ({ ...prev, ...patch }))}
           onUpdateSelectedArray={handleUpdateSelectedArray}

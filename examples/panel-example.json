@@ -1,0 +1,23 @@
+{
+  "schema": "helioteren.panel/2",
+  "id": "acme-tn-440",
+  "name": "ACME TopN 440 W",
+  "author": "Jan Kowalski",
+  "description": { "pl": "Przykładowy panel z pliku.", "en": "Example panel loaded from a file." },
+  "module": { "wp": 440, "widthM": 1.134, "heightM": 1.762 },
+  "params": {
+    "bifaciality": { "value": 0.8, "min": 0, "max": 1, "step": 0.01, "label": { "pl": "Bifacjalność", "en": "Bifaciality" } },
+    "gamma": { "value": -0.29, "min": -0.6, "max": 0, "step": 0.01, "unit": "%/°C", "label": "Temp. coefficient" },
+    "noct": { "value": 43, "min": 30, "max": 55, "step": 1, "unit": "°C", "label": "NOCT" },
+    "b0": { "value": 0.05, "min": 0, "max": 0.2, "step": 0.005, "label": "IAM b0 (ASHRAE)" },
+    "lossPct": { "value": 8, "min": 0, "max": 25, "step": 0.5, "unit": "%", "label": "Total losses" }
+  },
+  "formulas": {
+    "iam": "if(aoi >= 89.9, 0, max(0, 1 - b0 * (1 / cos(aoi) - 1)))",
+    "cellTemp": "tAmb + (noct - 20) / 800 * poa",
+    "tempFactor": "1 + gamma / 100 * (tCell - 25)",
+    "lowLight": "interp(poa, [0, 100, 400, 1000], [0.9, 0.97, 1, 1])",
+    "losses": "1 - lossPct / 100"
+  },
+  "visual": { "color": "#7c3aed" }
+}

@@ -30,6 +30,7 @@ import {
 } from '../utils/gpuSolarCompute';
 import { getDailyBake, loadAnnualBake, putDailyBake, saveAnnualBake } from '../utils/bakeCache';
 import { getBasemapTileBlob } from '../utils/tileCache';
+import { getPanelModel } from '../utils/panelRegistry';
 import { isPointDirectlyLit, sampleTerrainElevation } from '../utils/solarMath';
 import type { PvDraftSettings } from './MapControlsPanel';
 import { SunCompassHud } from './SunCompassHud';
@@ -1571,8 +1572,7 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
       const tiltPivot = new THREE.Group();
       tiltPivot.rotation.x = -(pvGhostTemplate.tiltDeg * Math.PI) / 180;
 
-      const isGhostBifacial =
-        pvGhostTemplate.panelType === 'bifacial' || pvGhostTemplate.panelType === 'bifacial_hjt';
+      const isGhostBifacial = (getPanelModel(pvGhostTemplate.panelType).params.bifaciality?.value ?? 0) > 0;
       const ghostFaceGeo = new THREE.BoxGeometry(spanW, isGhostBifacial ? 0.75 : 1.2, spanD);
       const ghostFaceMat = new THREE.MeshBasicMaterial({
         color: isGhostBifacial ? 0x06b6d4 : 0x38bdf8,
@@ -1689,15 +1689,23 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
         const tiltRad = (arr.tiltDeg * Math.PI) / 180;
         tiltPivot.rotation.x = -tiltRad;
 
-        const isBifacial = arr.panelType === 'bifacial' || arr.panelType === 'bifacial_hjt';
-        const isHjt = arr.panelType === 'bifacial_hjt';
+        const panelModel = getPanelModel(arr.panelType);
+        const isBifacial =
+          (arr.panelParams?.bifaciality ?? panelModel.params.bifaciality?.value ?? 0) > 0;
+        // Optional accent colour from the model file (visual.color), e.g. teal for HJT.
+        const modelColor = panelModel.visual?.color
+          ? parseInt(panelModel.visual.color.slice(1), 16)
+          : null;
+        // Tinted look for the HJT preset and for any user model that defines an accent colour.
+        const isHjt =
+          modelColor !== null && (!panelModel.builtin || panelModel.id === 'bifacial_hjt');
 
         const frameGeo = new THREE.BoxGeometry(spanW + 1.2, isBifacial ? 0.85 : 1.2, spanD + 1.2);
         const frameMat = new THREE.MeshStandardMaterial({
           color: isSelected
             ? 0xf8fafc
             : isHjt
-            ? 0x0e7490
+            ? (modelColor as number)
             : isBifacial
             ? 0x475569
             : 0x94a3b8,
@@ -1715,7 +1723,7 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
           map: eng.pvCellTex,
           roughness: 0.2,
           metalness: 0.3,
-          emissive: isSelected ? accentHex : isHjt ? 0x0e7490 : 0x0b1e42,
+          emissive: isSelected ? accentHex : isHjt ? (modelColor as number) : 0x0b1e42,
           emissiveIntensity: isSelected ? 0.22 : isBifacial ? 0.14 : 0.08,
         });
         const panelFace = new THREE.Mesh(panelFaceGeo, panelFaceMat);
@@ -1729,7 +1737,7 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
             map: eng.pvCellTex,
             roughness: 0.22,
             metalness: 0.35,
-            emissive: isSelected ? accentHex : 0x0e7490,
+            emissive: isSelected ? accentHex : (modelColor ?? 0x0e7490),
             emissiveIntensity: isSelected ? 0.18 : 0.12,
           });
           const rearFace = new THREE.Mesh(rearFaceGeo, rearFaceMat);

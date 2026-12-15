@@ -1,3 +1,4 @@
+import type { MountPresetId } from '../utils/mounting';
 export type Locale = 'pl' | 'en' | 'eo';
 
 export type BasemapStyle = 'osm' | 'osm_mono' | 'topo' | 'satellite';
@@ -12,7 +13,8 @@ export type WorkspaceMode = 'inspect' | 'build_pv';
 
 export type AnalysisPanelTab = 'point' | 'pv';
 
-export type SolarPanelType = 'monofacial' | 'bifacial' | 'bifacial_hjt';
+/** Id of a panel model (built-in preset or user-loaded JSON, see utils/panelRegistry). */
+export type SolarPanelType = string;
 
 export type GroundAlbedoMode = 'auto' | 'grass' | 'gravel' | 'snow';
 
@@ -133,7 +135,34 @@ export interface SolarPanelArray {
   panelRows: number;
   panelCols: number;
   panelType: SolarPanelType;
+  /** Per-array overrides of the panel model's parameters (name -> value). */
+  panelParams?: Record<string, number>;
+  /** Shifts the assumed ambient temperature [C] to explore warmer / colder scenarios. */
+  tempOffsetC?: number;
+  /** Mounting / heat-up (see utils/mounting.ts): preset id and optional overrides. */
+  mountPreset?: MountPresetId;
+  mountHeatRiseC?: number;
+  mountU1?: number;
   groundAlbedoMode: GroundAlbedoMode;
+}
+
+/** Extra results of a simulation driven by a real weather year. */
+export interface PvWeatherDetails {
+  year: number;
+  annualGhiKwhM2: number;
+  annualPoaKwhM2: number;
+  /** Plane-of-array weighted mean cell temperature [C] and the maximum reached. */
+  avgCellTempC: number;
+  maxCellTempC: number;
+  avgAmbientC: number;
+  avgCloudPct: number;
+  /** Hourly series, same indexing as the weather year (energy of that hour in kWh == mean kW). */
+  hourlyKw: Float32Array;
+  hourlyPoaWm2: Float32Array;
+  hourlyCellTempC: Float32Array;
+  /** kWh per local calendar day. */
+  dailyKwh: Float32Array;
+  mounting: { u0: number; u1: number; heatRiseC: number };
 }
 
 export interface SolarPanelArrayAnalysis {
@@ -145,6 +174,11 @@ export interface SolarPanelArrayAnalysis {
   annualKwh: number;
   annualRearKwh: number;
   specificYieldKwhPerKwp: number;
+  /** Energy-weighted mean temperature power factor (1 = no temperature loss/gain). */
+  avgTempFactor: number;
+  /** 'ideal' = clear-sky model, 'weather' = simulated from a real weather year. */
+  dataSource?: 'ideal' | 'weather';
+  weather?: PvWeatherDetails;
   todayKwh: number;
   todayDirectHours: number;
   currentKw: number;

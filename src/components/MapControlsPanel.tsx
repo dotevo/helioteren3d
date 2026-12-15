@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronLeft,
@@ -7,6 +8,7 @@ import {
   Globe,
   Grid,
   Layers,
+  LineChart as LineChartIcon,
   MapPin,
   Mountain,
   Move,
@@ -14,6 +16,7 @@ import {
   SquareDashedMousePointer,
   Sun,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import type { TranslationDict } from '../i18n/translations';
@@ -32,6 +35,18 @@ import type {
   WorkspaceMode,
 } from '../types/solar';
 import type { TerrainBuildProgress, TerrainDownloadEstimate } from '../utils/terrainLoader';
+import { MAX_PANEL_FILE_CHARS } from '../utils/panelModel';
+import {
+  DEFAULT_PANEL_ID,
+  getPanelModel,
+  importPanelModelText,
+  removeUserPanelModel,
+  usePanelRegistry,
+} from '../utils/panelRegistry';
+import { PanelModelDialog } from './PanelModelDialog';
+import type { MountPresetId } from '../utils/mounting';
+import { PvWeatherSection } from './PvWeatherSection';
+import type { WeatherSettings } from '../utils/weatherSettings';
 import { ProgressBar } from './ProgressBar';
 import { LOCATION_PRESETS } from './TopSolarBar';
 
@@ -44,6 +59,11 @@ export interface PvDraftSettings {
   panelRows: number;
   panelCols: number;
   panelType: SolarPanelType;
+  panelParams?: Record<string, number>;
+  tempOffsetC?: number;
+  mountPreset?: MountPresetId;
+  mountHeatRiseC?: number;
+  mountU1?: number;
   groundAlbedoMode: GroundAlbedoMode;
 }
 
@@ -101,6 +121,8 @@ interface MapControlsPanelProps {
   movingArrayId: string | null;
   isPlacingPv: boolean;
   pvDraft: PvDraftSettings;
+  weatherSettings: WeatherSettings;
+  onChangeWeatherSettings: (patch: Partial<WeatherSettings>) => void;
   onTogglePlaceGhost: () => void;
   onUpdatePvDraft: (patch: Partial<PvDraftSettings>) => void;
   onUpdateSelectedArray: (patch: Partial<SolarPanelArray>) => void;
@@ -170,6 +192,8 @@ export function MapControlsPanel({
   movingArrayId,
   isPlacingPv,
   pvDraft,
+  weatherSettings,
+  onChangeWeatherSettings,
   onTogglePlaceGhost,
   onUpdatePvDraft,
   onUpdateSelectedArray,
@@ -201,6 +225,39 @@ export function MapControlsPanel({
       onUpdateSelectedArray(patch);
     } else {
       onUpdatePvDraft(patch);
+    }
+  };
+
+  const { models: panelModels } = usePanelRegistry();
+  const activePanelModel = getPanelModel(activePvParams.panelType);
+  const [panelDialogOpen, setPanelDialogOpen] = useState(false);
+  const [panelImportMsg, setPanelImportMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const panelFileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleSelectPanelModel = (id: string) => {
+    if (selectedArray) onPvSnapshotForStep?.(false);
+    handlePvParamChange({ panelType: id, panelParams: {} });
+  };
+
+  const handleImportPanelFile = async (file: File | undefined) => {
+    if (!file) return;
+    if (file.size > MAX_PANEL_FILE_CHARS * 4) {
+      setPanelImportMsg({
+        ok: false,
+        text: `${t.pvPanelImportError}> ${MAX_PANEL_FILE_CHARS / 1024} kB`,
+      });
+      return;
+    }
+    try {
+      const result = importPanelModelText(await file.text());
+      if (result.ok) {
+        setPanelImportMsg({ ok: true, text: `${t.pvPanelImported}${result.model.name}` });
+        handleSelectPanelModel(result.model.id);
+      } else {
+        setPanelImportMsg({ ok: false, text: `${t.pvPanelImportError}${result.error}` });
+      }
+    } catch {
+      setPanelImportMsg({ ok: false, text: `${t.pvPanelImportError}?` });
     }
   };
 
@@ -427,35 +484,174 @@ export function MapControlsPanel({
                 </label>
               </div>
 
-              {/* Panel Technology Type (Monofacial / Bifacial / HJT) */}
+              {/* Panel model list (built-in presets + models loaded from JSON files) */}
               <div className="space-y-1">
-                <span className="text-[11px] text-slate-600 block">{t.pvPanelTypeLabel}</span>
-                <div className="grid grid-cols-3 gap-1">
-                  {(['monofacial', 'bifacial', 'bifacial_hjt'] as const).map((pt) => {
-                    const isActive = (activePvParams.panelType ?? 'monofacial') === pt;
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-600 block">{t.pvPanelTypeLabel}</span>
+                  <button
+                    type="button"
+                    onClick={() => panelFileInputRef.current?.click()}
+                    className="h-6 px-1.5 text-[10px] font-semibold rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 flex items-center gap-1"
+                  >
+                    <Upload className="w-3 h-3" />
+                    {t.pvPanelImportBtn}
+                  </button>
+                  <input
+                    ref={panelFileInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    className="hidden"
+                    onChange={(e) => {
+                      void handleImportPanelFile(e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
+                </div>
+                <div
+                  role="radiogroup"
+                  aria-label={t.pvPanelTypeLabel}
+                  className="max-h-48 overflow-y-auto rounded-md border border-slate-200 bg-white divide-y divide-slate-100"
+                >
+                  {panelModels.map((m) => {
+                    const isActive = activePanelModel.id === m.id;
+                    const bif = m.params.bifaciality?.value ?? 0;
+                    const gamma = m.params.gamma?.value;
+                    const meta = [
+                      m.module?.wp ? `${m.module.wp} Wp` : null,
+                      bif > 0 ? `bifac. ${Math.round(bif * 100)}%` : null,
+                      gamma !== undefined ? `γ ${gamma}%/°C` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ');
                     return (
-                      <button
-                        key={pt}
-                        type="button"
-                        onClick={() => {
-                          if (selectedArray) onPvSnapshotForStep?.(false);
-                          handlePvParamChange({ panelType: pt });
-                        }}
-                        className={`px-1.5 py-1.5 text-[10px] font-semibold rounded-md border text-center leading-tight transition-colors ${
-                          isActive
-                            ? 'bg-slate-900 text-white border-slate-900'
-                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      <div
+                        key={m.id}
+                        className={`flex items-center gap-2 px-2 py-1.5 ${
+                          isActive ? 'bg-slate-900 text-white' : 'bg-white text-slate-800'
                         }`}
                       >
-                        {t.pvPanelTypes[pt]}
-                      </button>
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={isActive}
+                          onClick={() => handleSelectPanelModel(m.id)}
+                          className="flex-1 min-w-0 flex items-center gap-2 text-left"
+                        >
+                          <span
+                            className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/40"
+                            style={{ backgroundColor: m.visual?.color ?? '#94a3b8' }}
+                          />
+                          <span className="min-w-0">
+                            <span className="block text-[11px] font-semibold leading-tight break-words">
+                              {m.name}
+                              {!m.builtin && (
+                                <span
+                                  className={`ml-1 px-1 rounded text-[9px] font-mono ${
+                                    isActive ? 'bg-white/20' : 'bg-cyan-50 text-cyan-800'
+                                  }`}
+                                >
+                                  {t.pvPanelCustomTag}
+                                </span>
+                              )}
+                            </span>
+                            {meta && (
+                              <span
+                                className={`block text-[9.5px] font-mono leading-tight ${
+                                  isActive ? 'text-slate-300' : 'text-slate-500'
+                                }`}
+                              >
+                                {meta}
+                              </span>
+                            )}
+                          </span>
+                        </button>
+                        {isActive && (
+                          <button
+                            type="button"
+                            onClick={() => setPanelDialogOpen(true)}
+                            title={t.pvPanelDetailsBtn}
+                            className="h-7 px-2 shrink-0 text-[10px] font-semibold rounded-md bg-white text-slate-900 hover:bg-slate-100 flex items-center gap-1"
+                          >
+                            <LineChartIcon className="w-3.5 h-3.5" />
+                            {t.pvPanelDetailsBtn}
+                          </button>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
+                {panelImportMsg && (
+                  <p
+                    className={`text-[10px] leading-snug break-words ${
+                      panelImportMsg.ok ? 'text-emerald-700' : 'text-rose-700'
+                    }`}
+                  >
+                    {panelImportMsg.text}
+                  </p>
+                )}
+                {(activePvParams.tempOffsetC ?? 0) !== 0 && (
+                  <p className="text-[10px] text-amber-700 font-mono">
+                    {t.pvArrayTempShift} {(activePvParams.tempOffsetC ?? 0) > 0 ? '+' : ''}
+                    {activePvParams.tempOffsetC} °C
+                  </p>
+                )}
               </div>
 
+              {panelDialogOpen && (
+                <PanelModelDialog
+                  model={activePanelModel}
+                  locale={locale}
+                  t={t}
+                  onClose={() => setPanelDialogOpen(false)}
+                  params={activePvParams.panelParams}
+                  tempOffsetC={activePvParams.tempOffsetC ?? 0}
+                  onChangeParam={(name, value) =>
+                    handlePvParamChange({
+                      panelParams: { ...(activePvParams.panelParams ?? {}), [name]: value },
+                    })
+                  }
+                  onChangeTempOffset={(value) => handlePvParamChange({ tempOffsetC: value })}
+                  onResetParams={() => {
+                    if (selectedArray) onPvSnapshotForStep?.(false);
+                    handlePvParamChange({ panelParams: {}, tempOffsetC: 0 });
+                  }}
+                  onDeleteModel={
+                    activePanelModel.builtin
+                      ? undefined
+                      : () => {
+                          removeUserPanelModel(activePanelModel.id);
+                          handlePvParamChange({ panelType: DEFAULT_PANEL_ID, panelParams: {} });
+                          setPanelDialogOpen(false);
+                        }
+                  }
+                  onAdjustStart={selectedArray ? onPvAdjustStart : undefined}
+                  onAdjustEnd={selectedArray ? onPvAdjustEnd : undefined}
+                  terrain={terrain}
+                  array={selectedArray ?? null}
+                />
+              )}
+
+              <PvWeatherSection
+                locale={locale}
+                settings={weatherSettings}
+                onChangeSettings={onChangeWeatherSettings}
+                mount={activePvParams}
+                onChangeMount={(patch) => {
+                  if (selectedArray) onPvSnapshotForStep?.(false);
+                  handlePvParamChange(patch);
+                }}
+                onAdjustStart={selectedArray ? onPvAdjustStart : undefined}
+                onAdjustEnd={selectedArray ? onPvAdjustEnd : undefined}
+                terrain={terrain}
+                array={selectedArray ?? null}
+                panelModelId={activePvParams.panelType}
+                panelParams={activePvParams.panelParams}
+                tempOffsetC={activePvParams.tempOffsetC ?? 0}
+                pvArrays={pvArrays}
+              />
+
               {/* Ground Surface Albedo (shown when bifacial panel type is selected) */}
-              {(activePvParams.panelType ?? 'monofacial') !== 'monofacial' && (
+              {(
                 <div className="space-y-1">
                   <span className="text-[11px] text-slate-600 block">{t.pvGroundAlbedoLabel}</span>
                   <div className="grid grid-cols-2 gap-1">

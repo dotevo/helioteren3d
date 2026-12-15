@@ -7,25 +7,18 @@ import type {
   SelectedPointAnalysis,
   SolarPanelArray,
   SolarPanelArrayAnalysis,
-  SolarPanelType,
   SolarPosition,
   TerrainDataset,
   YearMatrixCell,
 } from '../types/solar';
 import { mercatorToLatLon } from './geo';
+import { SLOT } from './panelModel';
+import { IDEAL_MODE_WIND_MS, resolveMounting } from './mounting';
+import { getPanelInstance } from './panelRegistry';
 
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
 const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-
-export const PANEL_TYPE_SPECS: Record<
-  SolarPanelType,
-  { bifaciality: number; systemPR: number }
-> = {
-  monofacial: { bifaciality: 0, systemPR: 0.85 },
-  bifacial: { bifaciality: 0.75, systemPR: 0.86 },
-  bifacial_hjt: { bifaciality: 0.88, systemPR: 0.88 },
-};
 
 export function resolveGroundAlbedo(mode: GroundAlbedoMode, monthIndex: number): number {
   switch (mode) {
@@ -85,6 +78,20 @@ export function formatHourToHHMM(hourFloat: number): string {
  * NOAA / Spencer astronomical solar position.
  * Uses local standard time meridian = round(lon / 15) * 15 so solar noon stays ~12:00 everywhere.
  */
+/**
+ * Sun position for a UTC instant: `utcHour` is the UTC time of day, `dayOfYear` the UTC date.
+ * Converts to the "standard local time" convention getSolarPosition() uses internally
+ * (nearest 15-degree meridian), so the result does not depend on the real time zone / DST.
+ */
+export function getSolarPositionUtc(
+  latDeg: number,
+  lonDeg: number,
+  dayOfYear: number,
+  utcHour: number
+): SolarPosition {
+  return getSolarPosition(latDeg, lonDeg, dayOfYear, utcHour + Math.round(lonDeg / 15));
+}
+
 export function getSolarPosition(
   latDeg: number,
   lonDeg: number,
@@ -341,7 +348,7 @@ export function computeHorizonProfile(
   return { groundElevation, horizonAnglesRad };
 }
 
-function lookupHorizonAngleRad(horizonAnglesRad: Float32Array, azimuthDeg: number): number {
+export function lookupHorizonAngleRad(horizonAnglesRad: Float32Array, azimuthDeg: number): number {
   const normAz = ((azimuthDeg % 360) + 360) % 360;
   const fBin = (normAz / 360) * horizonAnglesRad.length;
   const i0 = Math.floor(fBin) % horizonAnglesRad.length;
@@ -499,72 +506,58 @@ export function analyzeSelectedPoint(
   };
 }
 
-function computeBifacialPoaWm2(
-  dni: number,
-  sE: number,
-  sN: number,
-  sU: number,
-  nE: number,
-  nN: number,
-  nU: number,
-  tiltRad: number,
-  heightAboveGroundM: number,
-  bifaciality: number,
-  albedo: number
-): { totalPoaWm2: number; rearGainPoaWm2: number } {
-  const cosFront = nE * sE + nN * sN + nU * sU;
-  const poaFrontDirect = cosFront > 0 ? dni * cosFront : 0;
+/**
+ * Idealised ambient air temperature [C] used while no measured weather data is loaded.
+ * Sea-level annual mean falls with latitude, the seasonal swing grows with latitude, the lapse rate
+ * is 6.5 K per km of elevation and the daily cycle peaks at 15:00. This is a deliberately simple
+ * climatology: the `tempOffsetC` of an array shifts it to explore warmer / colder scenarios.
+ */
+export function ambientTempClimatologyC(
+  latDeg: number,
+  elevationM: number,
+  dayOfYear: number,
+  localHour: number
+): number {
+  const absLat = Math.abs(latDeg);
+  const meanSeaLevel = 27 - 0.0066 * absLat * absLat;
+  const seasonalAmp = 0.21 * absLat;
+  const peakDay = latDeg >= 0 ? 202 : 19.5;
+  const seasonal = seasonalAmp * Math.cos((2 * Math.PI * (dayOfYear - peakDay)) / 365);
+  const diurnal = 5 * Math.cos((2 * Math.PI * (localHour - 15)) / 24);
+  return meanSeaLevel - (6.5 * elevationM) / 1000 + seasonal + diurnal;
+}
 
-  if (bifaciality <= 0) {
-    return { totalPoaWm2: poaFrontDirect, rearGainPoaWm2: 0 };
-  }
-
-  const cosRear = -cosFront;
-  const poaRearDirect = cosRear > 0 ? dni * cosRear : 0;
-  const ghiDirect = dni * Math.max(0, sU);
-
-  const heightFactor = Math.min(
-    1,
-    0.42 + 0.58 * (1 - Math.exp(-Math.max(0.3, heightAboveGroundM) / 2.2))
-  );
-  const rearClearance = Math.min(1, heightFactor + 0.35 * Math.sin(tiltRad));
-
-  const poaRearAlbedo =
-    ghiDirect * albedo * ((1 + Math.cos(tiltRad)) / 2) * rearClearance * 0.72;
-  const poaFrontAlbedo =
-    ghiDirect * albedo * ((1 - Math.cos(tiltRad)) / 2) * 0.6;
-
-  const rearGainPoaWm2 =
-    poaFrontAlbedo + (poaRearDirect + poaRearAlbedo) * bifaciality;
-
-  return {
-    totalPoaWm2: poaFrontDirect + rearGainPoaWm2,
-    rearGainPoaWm2,
-  };
+export function computeArrayHorizon(
+  dataset: TerrainDataset,
+  array: Pick<SolarPanelArray, 'mercX' | 'mercY' | 'heightAboveGroundM'>
+): { groundElevation: number; horizonAnglesRad: Float32Array } {
+  return computeHorizonProfile(dataset, array.mercX, array.mercY, array.heightAboveGroundM);
 }
 
 /**
  * Computes clear-sky direct PV energy yield (kWh) per month for a mounted solar array,
  * accounting for mountain horizon shading, mounting height above ground, tilt angle,
- * azimuth rotation, monofacial/bifacial rear-side harvesting, and ground albedo.
- * Assumes continuous clear-sky sunny weather (weather/clouds excluded).
+ * azimuth rotation, rear-side harvesting, ground albedo and the panel model (incidence-angle
+ * modifier, cell temperature, low-light efficiency, system losses) selected by `array.panelType`.
+ * Assumes continuous clear-sky sunny weather (weather/clouds excluded) and an assumed
+ * temperature climatology.
+ *
+ * @param horizon optional precomputed horizon (lets UI sliders re-run the energy model cheaply)
  */
 export function analyzeSolarPanelArray(
   dataset: TerrainDataset,
   array: SolarPanelArray,
   dayOfYear: number,
-  activeHour: number
+  activeHour: number,
+  horizon?: { groundElevation: number; horizonAnglesRad: Float32Array }
 ): SolarPanelArrayAnalysis {
-  const { groundElevation, horizonAnglesRad } = computeHorizonProfile(
-    dataset,
-    array.mercX,
-    array.mercY,
-    array.heightAboveGroundM
-  );
+  const { groundElevation, horizonAnglesRad } = horizon ?? computeArrayHorizon(dataset, array);
 
-  const panelType: SolarPanelType = array.panelType ?? 'monofacial';
   const albedoMode: GroundAlbedoMode = array.groundAlbedoMode ?? 'auto';
-  const spec = PANEL_TYPE_SPECS[panelType] ?? PANEL_TYPE_SPECS.monofacial;
+  const panel = getPanelInstance(array.panelType, array.panelParams);
+  const env = panel.env;
+  const bif = panel.bifaciality;
+  const tempOffset = Number.isFinite(array.tempOffsetC) ? (array.tempOffsetC as number) : 0;
 
   // Panel unit normal vector in ENU coordinates
   const tiltRad = array.tiltDeg * DEG2RAD;
@@ -572,11 +565,81 @@ export function analyzeSolarPanelArray(
   const nE = Math.sin(tiltRad) * Math.sin(azRad);
   const nN = Math.sin(tiltRad) * Math.cos(azRad);
   const nU = Math.cos(tiltRad);
+  const cosTilt = Math.cos(tiltRad);
+
+  const heightFactor = Math.min(
+    1,
+    0.42 + 0.58 * (1 - Math.exp(-Math.max(0.3, array.heightAboveGroundM) / 2.2))
+  );
+  const rearClearance = Math.min(1, heightFactor + 0.35 * Math.sin(tiltRad));
+
+  const mount = resolveMounting(array);
+  env[SLOT.tilt] = array.tiltDeg;
+  env[SLOT.azimuth] = array.azimuthDeg;
+  env[SLOT.elevation] = groundElevation;
+  env[SLOT.u0] = mount.u0;
+  env[SLOT.u1] = mount.u1;
+  env[SLOT.wind] = IDEAL_MODE_WIND_MS;
+
+  const SUN_DOWN = 0;
+  const SUN_BLOCKED = 1;
+  const SUN_LIT = 2;
+  const step = { kw: 0, rearKw: 0, poa: 0, tempFactor: 1 };
+
+  /** Evaluates one time step; fills `step` and reports whether the sun is up / blocked / lit. */
+  const evalStep = (doy: number, h: number, month: number, albedo: number): number => {
+    step.kw = 0;
+    step.rearKw = 0;
+    step.poa = 0;
+    step.tempFactor = 1;
+    const pos = getSolarPosition(array.lat, array.lon, doy, h);
+    if (pos.altitudeDeg <= 0.2) return SUN_DOWN;
+    const horizonDeg = lookupHorizonAngleRad(horizonAnglesRad, pos.azimuthDeg) * RAD2DEG;
+    if (pos.altitudeDeg <= horizonDeg) return SUN_BLOCKED;
+
+    const [sE, sN, sU] = pos.sunDirENU;
+    const { dni } = getClearSkyDirectWm2(pos.altitudeDeg);
+    const cosFront = nE * sE + nN * sN + nU * sU;
+
+    env[SLOT.aoi] = cosFront > 0 ? Math.acos(Math.min(1, cosFront)) * RAD2DEG : 90;
+    env[SLOT.sunAlt] = pos.altitudeDeg;
+    env[SLOT.sunAz] = pos.azimuthDeg;
+    env[SLOT.month] = month;
+    env[SLOT.albedo] = albedo;
+    env[SLOT.dni] = dni;
+
+    const front = cosFront > 0 ? dni * cosFront * panel.iam() : 0;
+    const ghiDirect = dni * Math.max(0, sU);
+    // Ground-reflected light reaching the front face (applies to every panel type).
+    const frontAlbedo = ghiDirect * albedo * ((1 - cosTilt) / 2) * 0.6;
+    let rearEff = 0;
+    if (bif > 0) {
+      const cosRear = -cosFront;
+      const rearDirect = cosRear > 0 ? dni * cosRear : 0;
+      const rearAlbedo = ghiDirect * albedo * ((1 + cosTilt) / 2) * rearClearance * 0.72;
+      rearEff = (rearDirect + rearAlbedo) * bif;
+    }
+    const poa = front + frontAlbedo + rearEff;
+    if (poa <= 0) return SUN_LIT;
+
+    env[SLOT.poa] = poa;
+    env[SLOT.tAmb] = ambientTempClimatologyC(array.lat, groundElevation, doy, h) + tempOffset;
+    env[SLOT.tCell] = panel.cellTemp();
+    const tf = panel.tempFactor();
+    const base = (array.powerKwp * tf * panel.lowLight() * panel.losses()) / 1000;
+    step.poa = poa;
+    step.kw = base * poa;
+    step.rearKw = base * rearEff;
+    step.tempFactor = tf;
+    return SUN_LIT;
+  };
 
   const monthlyKwh: number[] = [];
   const annualHourlyKwh = new Array<number>(24).fill(0);
   let annualKwh = 0;
   let annualRearKwh = 0;
+  let tfWeighted = 0;
+  let tfWeight = 0;
   const mStep = 1 / 3; // 20-minute steps
   const sampleDays = [5, 15, 25];
 
@@ -589,33 +652,12 @@ export function analyzeSolarPanelArray(
     for (const d of sampleDays) {
       const doy = monthDayToDayOfYear(m, Math.min(d, DAYS_IN_MONTH[m]));
       for (let h = 3.5; h <= 21.8; h += mStep) {
-        const pos = getSolarPosition(array.lat, array.lon, doy, h);
-        if (pos.altitudeDeg <= 0.2) continue;
-        const horizonDeg = lookupHorizonAngleRad(horizonAnglesRad, pos.azimuthDeg) * RAD2DEG;
-        if (pos.altitudeDeg <= horizonDeg) continue;
-
-        const [sE, sN, sU] = pos.sunDirENU;
-        const { dni } = getClearSkyDirectWm2(pos.altitudeDeg);
-        const { totalPoaWm2, rearGainPoaWm2 } = computeBifacialPoaWm2(
-          dni,
-          sE,
-          sN,
-          sU,
-          nE,
-          nN,
-          nU,
-          tiltRad,
-          array.heightAboveGroundM,
-          spec.bifaciality,
-          monthAlbedo
-        );
-        if (totalPoaWm2 <= 0) continue;
-
-        const kwhStep = array.powerKwp * (totalPoaWm2 / 1000) * spec.systemPR * mStep;
-        const rearStep = array.powerKwp * (rearGainPoaWm2 / 1000) * spec.systemPR * mStep;
+        if (evalStep(doy, h, m, monthAlbedo) !== SUN_LIT || step.kw <= 0) continue;
+        const kwhStep = step.kw * mStep;
         avgDailyKwh += kwhStep;
-        avgDailyRearKwh += rearStep;
-
+        avgDailyRearKwh += step.rearKw * mStep;
+        tfWeighted += step.tempFactor * kwhStep;
+        tfWeight += kwhStep;
         const hrBin = Math.max(0, Math.min(23, Math.floor(h)));
         monthHourlyAccum[hrBin] += kwhStep;
       }
@@ -643,29 +685,10 @@ export function analyzeSolarPanelArray(
   let todayDirectHours = 0;
   const dStep = 0.25;
   for (let h = 3.0; h < 22.0; h += dStep) {
-    const pos = getSolarPosition(array.lat, array.lon, dayOfYear, h);
-    if (pos.altitudeDeg <= 0.2) continue;
-    const horizonDeg = lookupHorizonAngleRad(horizonAnglesRad, pos.azimuthDeg) * RAD2DEG;
-    if (pos.altitudeDeg <= horizonDeg) continue;
-
+    if (evalStep(dayOfYear, h, activeMonth, activeAlbedo) !== SUN_LIT) continue;
     todayDirectHours += dStep;
-    const [sE, sN, sU] = pos.sunDirENU;
-    const { dni } = getClearSkyDirectWm2(pos.altitudeDeg);
-    const { totalPoaWm2 } = computeBifacialPoaWm2(
-      dni,
-      sE,
-      sN,
-      sU,
-      nE,
-      nN,
-      nU,
-      tiltRad,
-      array.heightAboveGroundM,
-      spec.bifaciality,
-      activeAlbedo
-    );
-    if (totalPoaWm2 > 0) {
-      const kwhStep = array.powerKwp * (totalPoaWm2 / 1000) * spec.systemPR * dStep;
+    if (step.kw > 0) {
+      const kwhStep = step.kw * dStep;
       todayKwh += kwhStep;
       const hrBin = Math.max(0, Math.min(23, Math.floor(h)));
       todayHourlyKwh[hrBin] += kwhStep;
@@ -673,31 +696,9 @@ export function analyzeSolarPanelArray(
   }
 
   // Instantaneous power
-  const curPos = getSolarPosition(array.lat, array.lon, dayOfYear, activeHour);
-  const curHorizonDeg = lookupHorizonAngleRad(horizonAnglesRad, curPos.azimuthDeg) * RAD2DEG;
-  const curAbove = curPos.altitudeDeg > 0.2;
-  const curLit = curAbove && curPos.altitudeDeg > curHorizonDeg;
-  let currentPoaWm2 = 0;
-  let currentKw = 0;
-  if (curLit) {
-    const [sE, sN, sU] = curPos.sunDirENU;
-    const { dni } = getClearSkyDirectWm2(curPos.altitudeDeg);
-    const { totalPoaWm2 } = computeBifacialPoaWm2(
-      dni,
-      sE,
-      sN,
-      sU,
-      nE,
-      nN,
-      nU,
-      tiltRad,
-      array.heightAboveGroundM,
-      spec.bifaciality,
-      activeAlbedo
-    );
-    currentPoaWm2 = totalPoaWm2;
-    currentKw = array.powerKwp * (currentPoaWm2 / 1000) * spec.systemPR;
-  }
+  const curState = evalStep(dayOfYear, activeHour, activeMonth, activeAlbedo);
+  const currentPoaWm2 = curState === SUN_LIT ? step.poa : 0;
+  const currentKw = curState === SUN_LIT ? step.kw : 0;
 
   return {
     array,
@@ -708,10 +709,12 @@ export function analyzeSolarPanelArray(
     annualKwh,
     annualRearKwh,
     specificYieldKwhPerKwp: array.powerKwp > 0 ? annualKwh / array.powerKwp : 0,
+    avgTempFactor: tfWeight > 0 ? tfWeighted / tfWeight : 1,
+    dataSource: 'ideal',
     todayKwh,
     todayDirectHours,
     currentKw,
     currentPoaWm2,
-    currentBlockedByMountain: curAbove && !curLit,
+    currentBlockedByMountain: curState === SUN_BLOCKED,
   };
 }

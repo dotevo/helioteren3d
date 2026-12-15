@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { MONTH_SHORT_BY_LOCALE, type TranslationDict } from '../i18n/translations';
+import { getPanelModel } from '../utils/panelRegistry';
 import type {
   AnalysisPanelTab,
   ChartMetricMode,
@@ -1099,7 +1100,7 @@ export function PointSolarPanel({
                           </span>
                           {(item.array.panelType ?? 'monofacial') !== 'monofacial' && (
                             <span className="px-1.5 py-0.5 rounded bg-cyan-50 border border-cyan-200 text-[9px] font-mono font-semibold text-cyan-800">
-                              {t.pvPanelTypes[item.array.panelType]}
+                              {getPanelModel(item.array.panelType).name}
                             </span>
                           )}
                         </div>

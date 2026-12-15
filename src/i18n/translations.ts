@@ -206,11 +206,6 @@ export interface TranslationDict {
   pvHandleHeight: string;
   pvHandleTilt: string;
   pvPanelTypeLabel: string;
-  pvPanelTypes: {
-    monofacial: string;
-    bifacial: string;
-    bifacial_hjt: string;
-  };
   pvGroundAlbedoLabel: string;
   pvAlbedoModes: {
     auto: string;
@@ -219,6 +214,38 @@ export interface TranslationDict {
     snow: string;
   };
   pvRearGainLabel: string;
+  pvPanelDetailsBtn: string;
+  pvPanelImportBtn: string;
+  pvPanelExportBtn: string;
+  pvPanelDeleteBtn: string;
+  pvPanelImportError: string;
+  pvPanelImported: string;
+  pvPanelCustomTag: string;
+  pvDlgTitle: string;
+  pvDlgClose: string;
+  pvDlgIam: string;
+  pvDlgIamX: string;
+  pvDlgTemp: string;
+  pvDlgTempX: string;
+  pvDlgLowLight: string;
+  pvDlgLowLightX: string;
+  pvDlgRelPower: string;
+  pvDlgParams: string;
+  pvDlgNoParams: string;
+  pvDlgReset: string;
+  pvDlgTempOffset: string;
+  pvDlgTempNote: string;
+  pvDlgEnergy: string;
+  pvDlgMonthly: string;
+  pvDlgTempSweep: string;
+  pvDlgAnnual: string;
+  pvDlgVsDefault: string;
+  pvDlgAvgTempFactor: string;
+  pvDlgNoArray: string;
+  pvDlgDraftNote: string;
+  pvDlgFormulas: string;
+  pvDlgModule: string;
+  pvArrayTempShift: string;
 
   // Viewport HUD & Hover Hint
   compassTitle: string;
@@ -427,11 +454,6 @@ const PL: TranslationDict = {
   pvHandleHeight: 'Wysokość montażu',
   pvHandleTilt: 'Nachylenie paneli',
   pvPanelTypeLabel: 'Typ paneli',
-  pvPanelTypes: {
-    monofacial: 'Monofacial',
-    bifacial: 'Bifacjal (75%)',
-    bifacial_hjt: 'HJT Bifac. (88%)',
-  },
   pvGroundAlbedoLabel: 'Podłoże (odbicie / albedo)',
   pvAlbedoModes: {
     auto: 'Auto (śnieg zimą)',
@@ -440,6 +462,38 @@ const PL: TranslationDict = {
     snow: 'Śnieg (0.75)',
   },
   pvRearGainLabel: 'tył',
+  pvPanelDetailsBtn: 'Wykresy i parametry',
+  pvPanelImportBtn: 'Wczytaj JSON',
+  pvPanelExportBtn: 'Zapisz JSON',
+  pvPanelDeleteBtn: 'Usuń model',
+  pvPanelImportError: 'Nie udało się wczytać: ',
+  pvPanelImported: 'Dodano model: ',
+  pvPanelCustomTag: 'własny',
+  pvDlgTitle: 'Model panelu',
+  pvDlgClose: 'Zamknij',
+  pvDlgIam: 'Wpływ kąta padania światła (IAM)',
+  pvDlgIamX: 'Kąt padania [°]',
+  pvDlgTemp: 'Moc względna a temperatura otoczenia (1000 W/m²)',
+  pvDlgTempX: 'Temperatura otoczenia [°C]',
+  pvDlgLowLight: 'Sprawność przy słabym świetle',
+  pvDlgLowLightX: 'Natężenie [W/m²]',
+  pvDlgRelPower: 'Moc względna',
+  pvDlgParams: 'Parametry modelu',
+  pvDlgNoParams: 'Ten model nie ma regulowanych parametrów.',
+  pvDlgReset: 'Przywróć domyślne',
+  pvDlgTempOffset: 'Zmiana temperatury otoczenia',
+  pvDlgTempNote: 'Temperatura otoczenia to założona klimatologia dla szerokości i wysokości punktu; suwak przesuwa ją o podaną wartość.',
+  pvDlgEnergy: 'Produkcja energii (wybrana instalacja)',
+  pvDlgMonthly: 'Miesięczna produkcja [kWh]',
+  pvDlgTempSweep: 'Roczna produkcja a zmiana temperatury',
+  pvDlgAnnual: 'Rocznie',
+  pvDlgVsDefault: 'vs domyślne',
+  pvDlgAvgTempFactor: 'Śr. współczynnik temperaturowy',
+  pvDlgNoArray: 'Zaznacz instalację na mapie (z pobranym terenem), aby zobaczyć wykresy produkcji energii.',
+  pvDlgDraftNote: 'Zmiany dotyczą ustawień nowej instalacji (jeszcze nie postawionej).',
+  pvDlgFormulas: 'Formuły modelu',
+  pvDlgModule: 'Moduł',
+  pvArrayTempShift: 'Δ temp.',
 
   compassTitle: 'Pozycja słońca',
   compassSunBelowHorizon: 'Poniżej horyzontu',
@@ -648,11 +702,6 @@ const EN: TranslationDict = {
   pvHandleHeight: 'Mount height',
   pvHandleTilt: 'Panel tilt',
   pvPanelTypeLabel: 'Panel type',
-  pvPanelTypes: {
-    monofacial: 'Monofacial',
-    bifacial: 'Bifacial (75%)',
-    bifacial_hjt: 'HJT Bifac. (88%)',
-  },
   pvGroundAlbedoLabel: 'Ground surface (albedo)',
   pvAlbedoModes: {
     auto: 'Auto (winter snow)',
@@ -661,6 +710,38 @@ const EN: TranslationDict = {
     snow: 'Snow (0.75)',
   },
   pvRearGainLabel: 'rear',
+  pvPanelDetailsBtn: 'Charts & parameters',
+  pvPanelImportBtn: 'Load JSON',
+  pvPanelExportBtn: 'Save JSON',
+  pvPanelDeleteBtn: 'Delete model',
+  pvPanelImportError: 'Could not load: ',
+  pvPanelImported: 'Model added: ',
+  pvPanelCustomTag: 'custom',
+  pvDlgTitle: 'Panel model',
+  pvDlgClose: 'Close',
+  pvDlgIam: 'Incidence-angle effect (IAM)',
+  pvDlgIamX: 'Angle of incidence [°]',
+  pvDlgTemp: 'Relative power vs ambient temperature (1000 W/m²)',
+  pvDlgTempX: 'Ambient temperature [°C]',
+  pvDlgLowLight: 'Low-light efficiency',
+  pvDlgLowLightX: 'Irradiance [W/m²]',
+  pvDlgRelPower: 'Relative power',
+  pvDlgParams: 'Model parameters',
+  pvDlgNoParams: 'This model has no adjustable parameters.',
+  pvDlgReset: 'Reset to defaults',
+  pvDlgTempOffset: 'Ambient temperature shift',
+  pvDlgTempNote: 'Ambient temperature is an assumed climatology for the point\'s latitude and elevation; the slider shifts it by the given amount.',
+  pvDlgEnergy: 'Energy yield (selected array)',
+  pvDlgMonthly: 'Monthly yield [kWh]',
+  pvDlgTempSweep: 'Annual yield vs temperature shift',
+  pvDlgAnnual: 'Annual',
+  pvDlgVsDefault: 'vs default',
+  pvDlgAvgTempFactor: 'Avg. temperature factor',
+  pvDlgNoArray: 'Select an array on the map (with terrain downloaded) to see energy yield charts.',
+  pvDlgDraftNote: 'Changes apply to the settings of the new array (not placed yet).',
+  pvDlgFormulas: 'Model formulas',
+  pvDlgModule: 'Module',
+  pvArrayTempShift: 'Δ temp.',
 
   compassTitle: 'Sun position',
   compassSunBelowHorizon: 'Below horizon',
@@ -869,11 +950,6 @@ const EO: TranslationDict = {
   pvHandleHeight: 'Munta alteco',
   pvHandleTilt: 'Kliniĝo de panelo',
   pvPanelTypeLabel: 'Panela tipo',
-  pvPanelTypes: {
-    monofacial: 'Unuflanka',
-    bifacial: 'Duflanka (75%)',
-    bifacial_hjt: 'HJT Dufl. (88%)',
-  },
   pvGroundAlbedoLabel: 'Grundo (albedo)',
   pvAlbedoModes: {
     auto: 'Aŭto (vintra neĝo)',
@@ -882,6 +958,38 @@ const EO: TranslationDict = {
     snow: 'Neĝo (0.75)',
   },
   pvRearGainLabel: 'dorso',
+  pvPanelDetailsBtn: 'Grafikoj kaj parametroj',
+  pvPanelImportBtn: 'Ŝargi JSON',
+  pvPanelExportBtn: 'Konservi JSON',
+  pvPanelDeleteBtn: 'Forigi modelon',
+  pvPanelImportError: 'Ne eblis ŝargi: ',
+  pvPanelImported: 'Modelo aldonita: ',
+  pvPanelCustomTag: 'propra',
+  pvDlgTitle: 'Panela modelo',
+  pvDlgClose: 'Fermi',
+  pvDlgIam: 'Efiko de enfala angulo (IAM)',
+  pvDlgIamX: 'Enfala angulo [°]',
+  pvDlgTemp: 'Relativa potenco laŭ ĉirkaŭa temperaturo (1000 W/m²)',
+  pvDlgTempX: 'Ĉirkaŭa temperaturo [°C]',
+  pvDlgLowLight: 'Efikeco ĉe malforta lumo',
+  pvDlgLowLightX: 'Radiado [W/m²]',
+  pvDlgRelPower: 'Relativa potenco',
+  pvDlgParams: 'Parametroj de la modelo',
+  pvDlgNoParams: 'Ĉi tiu modelo ne havas ĝustigeblajn parametrojn.',
+  pvDlgReset: 'Restarigi defaŭltojn',
+  pvDlgTempOffset: 'Ŝovo de ĉirkaŭa temperaturo',
+  pvDlgTempNote: 'La ĉirkaŭa temperaturo estas supozita klimato laŭ latitudo kaj alteco; la ŝovilo movas ĝin.',
+  pvDlgEnergy: 'Energiproduktado (elektita aro)',
+  pvDlgMonthly: 'Monata produktado [kWh]',
+  pvDlgTempSweep: 'Jara produktado laŭ temperaturŝovo',
+  pvDlgAnnual: 'Jare',
+  pvDlgVsDefault: 'kontraŭ defaŭlto',
+  pvDlgAvgTempFactor: 'Meza temperatura faktoro',
+  pvDlgNoArray: 'Elektu aron sur la mapo (kun elŝutita tereno) por vidi grafikojn.',
+  pvDlgDraftNote: 'Ŝanĝoj validas por la agordoj de la nova aro (ankoraŭ ne metita).',
+  pvDlgFormulas: 'Formuloj de la modelo',
+  pvDlgModule: 'Modulo',
+  pvArrayTempShift: 'Δ temp.',
 
   compassTitle: 'Pozicio de la suno',
   compassSunBelowHorizon: 'Sub horizonto',
