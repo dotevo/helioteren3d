@@ -170,6 +170,87 @@ void main() {
 }
 `;
 
+/** Scale of the 16-bit packing of the weather irradiation maps [kWh/m2]. */
+export const WEATHER_MAP_SCALE_KWH = 2500;
+export const WEATHER_SLOTS = 24;
+
+const WEATHER_MONTH_FRAGMENT_SHADER = /* glsl */ `
+precision highp float;
+varying vec2 vUv;
+
+${GLSL_HEIGHT_SAMPLER}
+
+uniform sampler2D uPrevAccumTex;
+uniform vec3 uSunDirs[24];
+uniform float uWeights[24]; // kWh/m2 of direct light on the horizontal plane that arrived in this month at this clock hour
+uniform float uStepDistMeters;
+uniform float uIsFirstPass;
+
+void main() {
+  vec2 demUv = vec2(vUv.x, 1.0 - vUv.y);
+  float prevTotal = 0.0;
+  if (uIsFirstPass < 0.5) {
+    vec4 prev = texture2D(uPrevAccumTex, vUv);
+    float prevScaled = prev.r * 255.0 * 256.0 + prev.g * 255.0;
+    prevTotal = (prevScaled / 65535.0) * ${WEATHER_MAP_SCALE_KWH.toFixed(1)};
+  }
+  float add = 0.0;
+  for (int i = 0; i < 24; i++) {
+    vec3 sd = uSunDirs[i];
+    if (uWeights[i] > 0.0 && sd.z > 0.005) {
+      add += computeTerrainShadow(demUv, sd, uStepDistMeters) * uWeights[i];
+    }
+  }
+  float scaled = floor(clamp((prevTotal + add) / ${WEATHER_MAP_SCALE_KWH.toFixed(1)}, 0.0, 1.0) * 65535.0 + 0.5);
+  gl_FragColor = vec4(floor(scaled / 256.0) / 255.0, mod(scaled, 256.0) / 255.0, 0.0, 1.0);
+}
+`;
+
+// Adds the diffuse light: annual diffuse irradiation on open ground times the sky view factor of the pixel.
+const WEATHER_FINAL_FRAGMENT_SHADER = /* glsl */ `
+precision highp float;
+varying vec2 vUv;
+
+${GLSL_HEIGHT_SAMPLER}
+
+uniform sampler2D uPrevAccumTex;
+uniform float uDiffuseTotal;
+uniform float uStepDistMeters;
+
+float skyViewFactor(vec2 startUv) {
+  float h0 = sampleHeightBilinear(startUv);
+  vec2 spanMeters = vec2(
+    uDemBoundsMerc.y - uDemBoundsMerc.x,
+    uDemBoundsMerc.w - uDemBoundsMerc.z
+  ) * uCosLat;
+  float sum = 0.0;
+  for (int a = 0; a < 12; a++) {
+    float az = (float(a) + 0.5) / 12.0 * 6.2831853;
+    vec2 dir = vec2(sin(az), cos(az)); // east, north
+    vec2 uvPerMeter = vec2(dir.x / spanMeters.x, -dir.y / spanMeters.y);
+    float maxTan = 0.0;
+    float dist = uStepDistMeters;
+    for (int i = 0; i < 26; i++) {
+      vec2 su = startUv + uvPerMeter * dist;
+      if (su.x < 0.0 || su.x > 1.0 || su.y < 0.0 || su.y > 1.0) break;
+      maxTan = max(maxTan, (sampleHeightBilinear(su) - h0) / dist);
+      dist += uStepDistMeters * (1.0 + float(i) * 0.12);
+    }
+    sum += 1.0 / (1.0 + maxTan * maxTan); // cos^2 of the horizon angle
+  }
+  return sum / 12.0;
+}
+
+void main() {
+  vec2 demUv = vec2(vUv.x, 1.0 - vUv.y);
+  vec4 prev = texture2D(uPrevAccumTex, vUv);
+  float beam = ((prev.r * 255.0 * 256.0 + prev.g * 255.0) / 65535.0) * ${WEATHER_MAP_SCALE_KWH.toFixed(1)};
+  float total = beam + uDiffuseTotal * skyViewFactor(demUv);
+  float scaled = floor(clamp(total / ${WEATHER_MAP_SCALE_KWH.toFixed(1)}, 0.0, 1.0) * 65535.0 + 0.5);
+  gl_FragColor = vec4(floor(scaled / 256.0) / 255.0, mod(scaled, 256.0) / 255.0, 0.0, 1.0);
+}
+`;
+
 export class GpuSolarBaker {
   private scene: THREE.Scene;
   private camera: THREE.OrthographicCamera;
@@ -180,6 +261,11 @@ export class GpuSolarBaker {
   private dailyMat: THREE.ShaderMaterial;
   private annualMat: THREE.ShaderMaterial;
   private quadMesh: THREE.Mesh;
+  private weatherTargetA: THREE.WebGLRenderTarget;
+  private weatherTargetB: THREE.WebGLRenderTarget;
+  private weatherFinalTarget: THREE.WebGLRenderTarget;
+  private weatherMat: THREE.ShaderMaterial;
+  private weatherFinalMat: THREE.ShaderMaterial;
 
   constructor(size = 256) {
     this.scene = new THREE.Scene();
@@ -198,6 +284,10 @@ export class GpuSolarBaker {
     this.dailyTarget = new THREE.WebGLRenderTarget(size, size, rtOpts);
     this.annualTargetA = new THREE.WebGLRenderTarget(size, size, rtOpts);
     this.annualTargetB = new THREE.WebGLRenderTarget(size, size, rtOpts);
+
+    this.weatherTargetA = new THREE.WebGLRenderTarget(size, size, rtOpts);
+    this.weatherTargetB = new THREE.WebGLRenderTarget(size, size, rtOpts);
+    this.weatherFinalTarget = new THREE.WebGLRenderTarget(size, size, rtOpts);
 
     const dummyTex = new THREE.DataTexture(new Float32Array([0]), 1, 1, THREE.RedFormat, THREE.FloatType);
     dummyTex.needsUpdate = true;
@@ -232,6 +322,34 @@ export class GpuSolarBaker {
         uStepDistMeters: { value: 110 },
         uIsFirstPass: { value: 1.0 },
       },
+      depthTest: false,
+      depthWrite: false,
+    });
+
+    const demUniforms = () => ({
+      uHeightTex: { value: dummyTex },
+      uHeightTexSize: { value: new THREE.Vector2(1, 1) },
+      uDemBoundsMerc: { value: new THREE.Vector4() },
+      uCosLat: { value: 1 },
+      uPrevAccumTex: { value: this.weatherTargetA.texture },
+      uStepDistMeters: { value: 110 },
+    });
+    this.weatherMat = new THREE.ShaderMaterial({
+      vertexShader: BAKE_VERTEX_SHADER,
+      fragmentShader: WEATHER_MONTH_FRAGMENT_SHADER,
+      uniforms: {
+        ...demUniforms(),
+        uSunDirs: { value: Array.from({ length: WEATHER_SLOTS }, () => new THREE.Vector3()) },
+        uWeights: { value: new Array<number>(WEATHER_SLOTS).fill(0) },
+        uIsFirstPass: { value: 1.0 },
+      },
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.weatherFinalMat = new THREE.ShaderMaterial({
+      vertexShader: BAKE_VERTEX_SHADER,
+      fragmentShader: WEATHER_FINAL_FRAGMENT_SHADER,
+      uniforms: { ...demUniforms(), uDiffuseTotal: { value: 0 } },
       depthTest: false,
       depthWrite: false,
     });
@@ -336,6 +454,83 @@ export class GpuSolarBaker {
     return writeTarget.texture;
   }
 
+  private setDem(mat: THREE.ShaderMaterial, dataset: TerrainDataset, heightTex: THREE.DataTexture) {
+    mat.uniforms.uHeightTex.value = heightTex;
+    mat.uniforms.uHeightTexSize.value.set(dataset.gridWidth, dataset.gridHeight);
+    mat.uniforms.uDemBoundsMerc.value.set(
+      dataset.boundsMerc.minX,
+      dataset.boundsMerc.maxX,
+      dataset.boundsMerc.minY,
+      dataset.boundsMerc.maxY
+    );
+    mat.uniforms.uCosLat.value = dataset.cosLat;
+  }
+
+  /**
+   * One month of the real-weather map. For every clock hour the sun direction (average over the month)
+   * and the direct irradiation that really arrived at that hour in the month; shading is evaluated per
+   * pixel, so the time-of-day pattern of the weather (sunny mornings, cloudy afternoons) is kept.
+   */
+  bakeWeatherMonthStep(
+    renderer: THREE.WebGLRenderer,
+    dataset: TerrainDataset,
+    heightTex: THREE.DataTexture,
+    monthIndex: number,
+    sunDirs: Float32Array,
+    weights: Float32Array
+  ): void {
+    const dirs = this.weatherMat.uniforms.uSunDirs.value as THREE.Vector3[];
+    const w = this.weatherMat.uniforms.uWeights.value as number[];
+    for (let i = 0; i < WEATHER_SLOTS; i++) {
+      dirs[i].set(sunDirs[i * 3], sunDirs[i * 3 + 1], sunDirs[i * 3 + 2]);
+      w[i] = weights[i];
+    }
+    const writeToA = monthIndex % 2 === 0;
+    const readTarget = writeToA ? this.weatherTargetB : this.weatherTargetA;
+    const writeTarget = writeToA ? this.weatherTargetA : this.weatherTargetB;
+    this.setDem(this.weatherMat, dataset, heightTex);
+    this.weatherMat.uniforms.uPrevAccumTex.value = readTarget.texture;
+    this.weatherMat.uniforms.uStepDistMeters.value = Math.max(55, dataset.metersPerSample * 1.25);
+    this.weatherMat.uniforms.uIsFirstPass.value = monthIndex === 0 ? 1.0 : 0.0;
+    this.quadMesh.material = this.weatherMat;
+    const prev = renderer.getRenderTarget();
+    renderer.setRenderTarget(writeTarget);
+    renderer.render(this.scene, this.camera);
+    renderer.setRenderTarget(prev);
+  }
+
+  /** Adds the diffuse light (annual open-sky diffuse x sky view factor); returns the final map pixels. */
+  bakeWeatherFinal(
+    renderer: THREE.WebGLRenderer,
+    dataset: TerrainDataset,
+    heightTex: THREE.DataTexture,
+    lastMonthIndex: number,
+    diffuseTotalKwh: number
+  ): { size: number; pixels: Uint8Array } {
+    const source = lastMonthIndex % 2 === 0 ? this.weatherTargetA : this.weatherTargetB;
+    this.setDem(this.weatherFinalMat, dataset, heightTex);
+    this.weatherFinalMat.uniforms.uPrevAccumTex.value = source.texture;
+    this.weatherFinalMat.uniforms.uDiffuseTotal.value = diffuseTotalKwh;
+    this.weatherFinalMat.uniforms.uStepDistMeters.value = Math.max(45, dataset.metersPerSample * 1.2);
+    this.quadMesh.material = this.weatherFinalMat;
+    const prev = renderer.getRenderTarget();
+    renderer.setRenderTarget(this.weatherFinalTarget);
+    renderer.render(this.scene, this.camera);
+    const size = this.weatherFinalTarget.width;
+    const pixels = new Uint8Array(size * size * 4);
+    renderer.readRenderTargetPixels(this.weatherFinalTarget, 0, 0, size, size, pixels);
+    renderer.setRenderTarget(prev);
+    return { size, pixels };
+  }
+
+  static decodeWeatherGrid(pixels: Uint8Array, size: number): Float32Array {
+    const out = new Float32Array(size * size);
+    for (let i = 0; i < size * size; i++) {
+      out[i] = ((pixels[i * 4] * 256 + pixels[i * 4 + 1]) / 65535) * WEATHER_MAP_SCALE_KWH;
+    }
+    return out;
+  }
+
   /** Raw RGBA8 pixels of the last daily bake (what the overlay shader samples). */
   readDailyPixels(renderer: THREE.WebGLRenderer): { size: number; pixels: Uint8Array } {
     const size = this.dailyTarget.width;
@@ -424,6 +619,11 @@ export class GpuSolarBaker {
     this.dailyTarget.dispose();
     this.annualTargetA.dispose();
     this.annualTargetB.dispose();
+    this.weatherTargetA.dispose();
+    this.weatherTargetB.dispose();
+    this.weatherFinalTarget.dispose();
+    this.weatherMat.dispose();
+    this.weatherFinalMat.dispose();
     this.dailyMat.dispose();
     this.annualMat.dispose();
   }

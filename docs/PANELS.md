@@ -88,7 +88,21 @@ pitched roof above tiles 22 / 5, roof close to surface 18 / 3, roof-integrated 1
 
 In **Real year** mode the simulation uses hourly Open-Meteo archive data (irradiance, cloud cover,
 temperature, wind): Hay-Davies transposition, terrain horizon applied to beam and sky-diffuse light.
-Data are cached in the browser (IndexedDB) per 1 x 1 km cell and year, so points within one cell, or
+Data are cached in the browser (IndexedDB) per about 11 x 11 km (0.1 deg) cell and year, so points within one cell, or
 a reload, cause no new request. The source grid is coarser (ERA5 about 25 km, IFS about 9 km), so the
-1 km cell only limits the number of requests - it does not add resolution.
+11 km cell only limits the number of requests - it does not add resolution.
 Weather can be exported / imported as `helioteren.weather/1` JSON (raw Open-Meteo archive JSON is accepted too).
+
+The "Irradiance data" section of the first panel (independent of PV arrays) switches between ideal sky and a real
+year. The weather location is the selected point, otherwise the terrain centre, otherwise the view centre. Nothing is
+downloaded automatically: when a 11 km cell has no cached data a notice with a download button is shown and the ideal
+sky is used meanwhile. All cells present in the browser cache are outlined lightly on the map.
+
+Several years of the same cell can be downloaded at once; the chart window then compares them (annual and monthly
+irradiation, cloud, temperature, array yield). The **typical year** option builds a year from real months: for every
+calendar month the real month whose GHI is closest to the multi-year median is used, so days keep their true hourly shape.
+
+**Weather map overlay** (GPU layers -> "Weather"): annual irradiation on the horizontal plane from the selected real
+year (or the typical year) for the whole terrain. Per month and clock hour the shading of every pixel is multiplied by the
+direct light that really arrived at that clock hour, so the time-of-day pattern of the weather is preserved; the diffuse
+part is added as annual diffuse x sky view factor of the pixel. The data come from the cell at the terrain centre.

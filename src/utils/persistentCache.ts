@@ -275,3 +275,16 @@ export async function cacheUsageBytes(): Promise<Record<CacheStoreName, number>>
   }
   return out;
 }
+
+/** Lists the keys of non-expired records of a store (no payloads are read). */
+export async function cacheListKeys(store: CacheStoreName): Promise<string[]> {
+  try {
+    const db = await openDb();
+    if (!db) return [];
+    const tx = db.transaction(store, 'readonly');
+    const keys = (await reqToPromise(tx.objectStore(store).getAllKeys())) as IDBValidKey[];
+    return keys.filter((k): k is string => typeof k === 'string');
+  } catch {
+    return [];
+  }
+}

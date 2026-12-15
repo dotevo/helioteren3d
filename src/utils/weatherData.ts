@@ -8,12 +8,13 @@
  * serialised with a small gap to stay far below the API's rate limits.
  */
 
-import { cacheGet, cachePut, cacheClear, cacheUsageBytes } from './persistentCache';
+import { cacheGet, cachePut, cacheClear, cacheListKeys, cacheUsageBytes } from './persistentCache';
 import { getSolarPositionUtc } from './solarMath';
 
 export const WEATHER_SCHEMA = 'helioteren.weather/1';
 /** Cell edge length. Note: the underlying reanalysis grid is coarser (ERA5 ~25 km, IFS ~9 km). */
-export const WEATHER_CELL_KM = 1;
+/** Cache cell size: about 0.1 deg (the source grids are 9-25 km, so smaller cells only duplicate data). */
+export const WEATHER_CELL_KM = 11;
 const KM_PER_DEG = 111.32;
 const HOURLY_VARS =
   'shortwave_radiation,direct_normal_irradiance,diffuse_radiation,temperature_2m,wind_speed_10m,cloud_cover';
@@ -53,6 +54,8 @@ export interface WeatherYear {
   tAmb: Float32Array;
   wind: Float32Array;
   cloud: Float32Array;
+  /** Set for a synthetic typical year: the real years its months were taken from. */
+  typicalOf?: number[];
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -76,7 +79,7 @@ export function weatherCell(lat: number, lon: number): WeatherCell {
 }
 
 export function weatherCacheKey(cell: WeatherCell, year: number, model: WeatherModel): string {
-  return `v1|${year}|${model || 'auto'}|${WEATHER_CELL_KM}km|${cell.key}`;
+  return `v2|${year}|${model || 'auto'}|${WEATHER_CELL_KM}km|${cell.key}`;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -383,25 +386,80 @@ export interface LoadedWeather {
 }
 
 const inflight = new Map<string, Promise<LoadedWeather>>();
+const inflightNetwork = new Map<string, boolean>();
+
+/** Thrown by cache-only loads when the cell has no data in the browser cache. */
+export class WeatherNotCachedError extends Error {
+  constructor() {
+    super('not cached');
+    this.name = 'WeatherNotCachedError';
+  }
+}
+
+export interface CachedWeatherCell {
+  iy: number;
+  ix: number;
+  year: number;
+  model: WeatherModel;
+  /** Cell outline in degrees. */
+  lat0: number;
+  lat1: number;
+  lon0: number;
+  lon1: number;
+}
+
+/** Outline of a cache cell in degrees (the cell is WEATHER_CELL_KM wide and high). */
+export function weatherCellBounds(iy: number, ix: number): { lat0: number; lat1: number; lon0: number; lon1: number } {
+  const dLat = WEATHER_CELL_KM / KM_PER_DEG;
+  const lat0 = -90 + iy * dLat;
+  const latC = lat0 + dLat / 2;
+  const dLon = WEATHER_CELL_KM / (KM_PER_DEG * Math.max(0.05, Math.cos((latC * Math.PI) / 180)));
+  const lon0 = -180 + ix * dLon;
+  return { lat0, lat1: lat0 + dLat, lon0, lon1: lon0 + dLon };
+}
+
+/** Every cell that has data in the browser cache (all years and models). */
+export async function listCachedWeatherCells(): Promise<CachedWeatherCell[]> {
+  const keys = await cacheListKeys('weather');
+  const out: CachedWeatherCell[] = [];
+  for (const k of keys) {
+    const m = /^v2\|(\d{4})\|([a-z0-9_]+)\|[0-9.]+km\|(-?\d+):(-?\d+)$/.exec(k);
+    if (!m) continue;
+    const iy = Number(m[3]);
+    const ix = Number(m[4]);
+    out.push({ iy, ix, year: Number(m[1]), model: (m[2] === 'auto' ? '' : m[2]) as WeatherModel, ...weatherCellBounds(iy, ix) });
+  }
+  return out;
+}
 
 /** Returns cached data for the cell if present, otherwise downloads (once) and caches it. */
-export function loadWeather(lat: number, lon: number, year: number, model: WeatherModel): Promise<LoadedWeather> {
+export function loadWeather(
+  lat: number,
+  lon: number,
+  year: number,
+  model: WeatherModel,
+  allowNetwork = true
+): Promise<LoadedWeather> {
   const cell = weatherCell(lat, lon);
   const key = weatherCacheKey(cell, year, model);
   const pending = inflight.get(key);
-  if (pending) return pending;
+  if (pending && allowNetwork === inflightNetwork.get(key)) return pending;
+  inflightNetwork.set(key, allowNetwork);
   const p = (async (): Promise<LoadedWeather> => {
     const hit = await cacheGet('weather', key);
     if (hit) {
       const decoded = decodeWeather(hit.data);
       if (decoded) return { data: decoded, cell, fromCache: true };
     }
+    if (!allowNetwork) throw new WeatherNotCachedError();
     const data = await fetchFromNetwork(cell, year, model);
-    void cachePut('weather', key, encodeWeather(data));
+    await cachePut('weather', key, encodeWeather(data));
     return { data, cell, fromCache: false };
   })();
   inflight.set(key, p);
-  const clear = () => inflight.delete(key);
+  const clear = () => {
+    if (inflight.get(key) === p) inflight.delete(key);
+  };
   p.then(clear, clear);
   return p;
 }
@@ -567,4 +625,71 @@ export function dateKeyForDayOfYear(year: number, dayOfYear: number): string {
   const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
   const dd = String(d.getUTCDate()).padStart(2, '0');
   return `${year}-${mm}-${dd}`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Typical year (real months from different years)
+// ---------------------------------------------------------------------------------------------
+
+/** Pseudo year number selecting the typical year in the settings. */
+export const TYPICAL_YEAR = 0;
+/** Calendar used to label a typical year (not a leap year). */
+const TYPICAL_LABEL_YEAR = 2025;
+
+/**
+ * Typical year in the spirit of a TMY: for every calendar month the real month whose total GHI is
+ * closest to the multi-year median of that month is used. Months are copied as they happened (hour by
+ * hour), so the shape of real days - sunny mornings, cloudy afternoons - is preserved; nothing is
+ * averaged into a smooth "mean day". Needs at least two years of the same cell and model.
+ */
+export function buildTypicalYear(years: WeatherYear[]): WeatherYear {
+  if (years.length < 2) throw new Error('typical year needs at least two years');
+  const monthSum = years.map((y) => {
+    const a = new Array<number>(12).fill(0);
+    for (let i = 0; i < y.time.length; i++) {
+      const v = y.ghi[i];
+      if (Number.isFinite(v)) a[parseInt(y.time[i].slice(5, 7), 10) - 1] += v;
+    }
+    return a;
+  });
+  const pick: number[] = [];
+  for (let m = 0; m < 12; m++) {
+    const vals = monthSum.map((a) => a[m]).sort((a, b) => a - b);
+    const med = vals.length % 2 ? vals[(vals.length - 1) / 2] : (vals[vals.length / 2 - 1] + vals[vals.length / 2]) / 2;
+    let best = 0;
+    for (let k = 1; k < years.length; k++) {
+      if (Math.abs(monthSum[k][m] - med) < Math.abs(monthSum[best][m] - med)) best = k;
+    }
+    pick.push(best);
+  }
+  const time: string[] = [];
+  const cols: number[][] = [[], [], [], [], [], []];
+  for (let m = 0; m < 12; m++) {
+    const y = years[pick[m]];
+    for (let i = 0; i < y.time.length; i++) {
+      const t = y.time[i];
+      if (parseInt(t.slice(5, 7), 10) - 1 !== m) continue;
+      if (t.slice(5, 10) === '02-29') continue;
+      time.push(`${TYPICAL_LABEL_YEAR}${t.slice(4)}`);
+      cols[0].push(y.ghi[i]);
+      cols[1].push(y.dni[i]);
+      cols[2].push(y.dhi[i]);
+      cols[3].push(y.tAmb[i]);
+      cols[4].push(y.wind[i]);
+      cols[5].push(y.cloud[i]);
+    }
+  }
+  const base = years[0];
+  return {
+    ...base,
+    year: TYPICAL_LABEL_YEAR,
+    time,
+    ghi: Float32Array.from(cols[0]),
+    dni: Float32Array.from(cols[1]),
+    dhi: Float32Array.from(cols[2]),
+    tAmb: Float32Array.from(cols[3]),
+    wind: Float32Array.from(cols[4]),
+    cloud: Float32Array.from(cols[5]),
+    typicalOf: [...new Set(pick.map((k) => years[k].year))].sort((a, b) => a - b),
+  };
 }

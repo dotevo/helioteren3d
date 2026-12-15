@@ -18,7 +18,7 @@ import { getPanelInstance } from './panelRegistry';
 
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
-const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+export const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
 export function resolveGroundAlbedo(mode: GroundAlbedoMode, monthIndex: number): number {
   switch (mode) {

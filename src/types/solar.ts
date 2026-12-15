@@ -3,7 +3,7 @@ export type Locale = 'pl' | 'en' | 'eo';
 
 export type BasemapStyle = 'osm' | 'osm_mono' | 'topo' | 'satellite';
 
-export type SolarOverlayMode = 'none' | 'daily' | 'annual';
+export type SolarOverlayMode = 'none' | 'daily' | 'annual' | 'weather';
 
 export type TerrainResolutionOption = 25 | 50 | 100 | 200;
 

@@ -2,6 +2,58 @@ import type { Locale } from '../types/solar';
 import type { MountPresetId } from '../utils/mounting';
 
 export interface WeatherTexts {
+  overlayWeather: string;
+  wmMissing: (year: string, cell: string) => string;
+  wmDownload: string;
+  wmLoading: string;
+  wmLegendMin: (v: number) => string;
+  wmLegendMax: (v: number) => string;
+  wmNote: (year: string, open: number) => string;
+  wmYearTypical: string;
+  yearTypical: (n: number) => string;
+  typicalNeed: (n: number) => string;
+  typicalInfo: (years: number[]) => string;
+  dlgTitleTypical: (cell: string) => string;
+  multiTitle: string;
+  multiFrom: string;
+  multiTo: string;
+  multiDownload: (n: number) => string;
+  multiCached: (list: string) => string;
+  multiNone: string;
+  cmpTitle: string;
+  cmpGhi: string;
+  cmpMonthly: string;
+  cmpPv: string;
+  cmpYear: string;
+  cmpCloud: string;
+  cmpTemp: string;
+  ptTitle: (year: number) => string;
+  ptMissing: string;
+  ptMonthlyIrr: string;
+  ptMonthlySun: string;
+  ptDayIrr: (date: string) => string;
+  ptStatDirectReal: string;
+  ptStatDirectIdeal: string;
+  ptStatLoss: string;
+  ptStatDiffuse: string;
+  ptStatSun: string;
+  ptStatSvf: string;
+  ptNote: string;
+  ptDirectReal: string;
+  ptDirectIdeal: string;
+  ptDiffuseReal: string;
+  ptCloud: string;
+  sectionTitle: string;
+  locPoint: string;
+  locTerrain: string;
+  locView: string;
+  locLabel: (src: string, coords: string) => string;
+  missingMsg: (year: number, n: number) => string;
+  downloadBtn: (n: number) => string;
+  pvBadge: (year: number) => string;
+  pvBadgeMissing: string;
+  mapLegend: string;
+  downloadForLocation: (year: number) => string;
   title: string;
   modeIdeal: string;
   modeWeather: string;
@@ -101,10 +153,62 @@ const MOUNT_EN: WeatherTexts['mountPresets'] = {
 };
 
 const PL: WeatherTexts = {
+  overlayWeather: 'Pogoda',
+  wmMissing: (y, c) => `Mapa z rzeczywistą pogodą (${y}) wymaga danych dla środka terenu (kratka ${c}). Nie są jeszcze pobrane.`,
+  wmDownload: 'Pobierz dane dla środka terenu',
+  wmLoading: 'Wczytywanie danych pogodowych…',
+  wmLegendMin: (v) => `${v.toFixed(0)} kWh/m²`,
+  wmLegendMax: (v) => `${v.toFixed(0)} kWh/m²`,
+  wmNote: (y, o) => `Napromienienie roczne wg pogody ${y}: bezpośrednie z cieniem terenu godzina po godzinie + rozproszone × widoczność nieba. Otwarte niebo: ${o.toFixed(0)} kWh/m². Skala: 2–98 percentyl terenu.`,
+  wmYearTypical: 'roku typowego',
+  yearTypical: (n) => `Rok typowy (z ${n} lat w cache)`,
+  typicalNeed: (n) => `Rok typowy wymaga co najmniej 2 pobranych lat tej kratki (jest: ${n}). Pobierz kolejne lata poniżej.`,
+  typicalInfo: (y) => `Rok typowy: każdy miesiąc to rzeczywisty miesiąc najbliższy medianie (lata: ${y.join(', ')}). Dni zachowują swój prawdziwy przebieg.`,
+  dlgTitleTypical: (c) => `Rok typowy · kratka ${c}`,
+  multiTitle: 'Wiele lat tej kratki',
+  multiFrom: 'Od roku',
+  multiTo: 'Do roku',
+  multiDownload: (n) => `Pobierz brakujące lata (${n} × ok. 0,3 MB)`,
+  multiCached: (l) => `W cache: ${l}`,
+  multiNone: 'Brak pobranych lat dla tej kratki',
+  cmpTitle: 'Porównanie lat',
+  cmpGhi: 'Napromienienie roczne (kWh/m²)',
+  cmpMonthly: 'Napromienienie miesięczne, każdy rok osobno (kWh/m²)',
+  cmpPv: 'Produkcja roczna instalacji (kWh)',
+  cmpYear: 'Rok',
+  cmpCloud: 'Chmury',
+  cmpTemp: 'Temp.',
+  ptTitle: (y) => `Rzeczywisty rok ${y} a idealne niebo`,
+  ptMissing: 'Brak pobranych danych pogodowych dla tego punktu. Pobierz je w sekcji „Dane nasłonecznienia”.',
+  ptMonthlyIrr: 'Napromienienie poziome w punkcie (kWh/m²)',
+  ptMonthlySun: 'Godziny słońca na dzień: rzeczywiste vs idealne',
+  ptDayIrr: (d) => `Dzień ${d}: promieniowanie w punkcie (W/m²)`,
+  ptStatDirectReal: 'Bezpośrednie, rzeczywiste',
+  ptStatDirectIdeal: 'Bezpośrednie, idealne niebo',
+  ptStatLoss: 'Utrata przez chmury i zamglenie',
+  ptStatDiffuse: 'Rozproszone (z widocznego nieba)',
+  ptStatSun: 'Godziny słońca w roku',
+  ptStatSvf: 'Widoczność nieba (horyzont)',
+  ptNote: 'Każda godzina ma swoje rzeczywiste promieniowanie, więc słoneczny ranek i pochmurne popołudnie nie są uśredniane. Dane mają siatkę 9–25 km: lokalne mgły i chmury przy grzbietach mogą być niedoszacowane.',
+  ptDirectReal: 'Bezpośrednie (rzecz.)',
+  ptDirectIdeal: 'Bezpośrednie (idealne)',
+  ptDiffuseReal: 'Rozproszone (rzecz.)',
+  ptCloud: 'Zachmurzenie [%/10]',
+  sectionTitle: 'Dane nasłonecznienia',
+  locPoint: 'wybrany punkt',
+  locTerrain: 'środek terenu',
+  locView: 'środek widoku',
+  locLabel: (src, c) => `Pogoda dla: ${src} (${c})`,
+  missingMsg: (y, n) => `Brak pobranych danych za ${y} (kratki ok. 11 km: ${n}). Do czasu pobrania liczone jest idealne niebo.`,
+  downloadBtn: (n) => `Pobierz dane z Open-Meteo (${n} × ok. 0,3 MB)`,
+  pvBadge: (y) => `Produkcja z danych pogodowych ${y}`,
+  pvBadgeMissing: 'Brak danych pogodowych dla tej lokalizacji — liczone idealne niebo',
+  downloadForLocation: (y) => `Pobierz pogodę ${y} dla tej lokalizacji`,
+  mapLegend: 'Na mapie: obrysy kratek 11 × 11 km z pobraną pogodą (jasna = aktywna).',
   title: 'Dane wejściowe symulacji',
   modeIdeal: 'Idealne niebo',
   modeWeather: 'Rzeczywisty rok',
-  modeHint: 'Rzeczywisty rok: godzinowe nasłonecznienie, zachmurzenie, temperatura i wiatr z Open-Meteo (ERA5). Dane trafiają do cache przeglądarki, więc kolejne punkty w tej samej kratce 1 × 1 km nie generują zapytań.',
+  modeHint: 'Rzeczywisty rok: godzinowe nasłonecznienie, zachmurzenie, temperatura i wiatr z Open-Meteo (ERA5). Dane trafiają do cache przeglądarki, więc kolejne punkty w tej samej kratce 11 × 11 km nie generują zapytań.',
   year: 'Rok danych',
   source: 'Model źródłowy',
   sourceDefault: 'Domyślny (najlepszy dostępny)',
@@ -117,7 +221,7 @@ const PL: WeatherTexts = {
   statusError: (m) => `Błąd pobierania: ${m}`,
   retry: 'Ponów',
   openCharts: 'Pogoda i wykresy',
-  cacheNote: 'Cache: jedna kratka 1 × 1 km = jeden rok danych (ok. 0,3 MB).',
+  cacheNote: 'Cache: jedna kratka 11 × 11 km = jeden rok danych (ok. 0,3 MB).',
   cacheSize: (mb) => `Cache pogody: ${mb} MB`,
   cacheClear: 'Wyczyść cache pogody',
   importFile: 'Wczytaj plik pogody (JSON)',
@@ -184,10 +288,62 @@ const PL: WeatherTexts = {
 };
 
 const EN: WeatherTexts = {
+  overlayWeather: 'Weather',
+  wmMissing: (y, c) => `The real-weather map (${y}) needs data for the terrain centre (cell ${c}). It is not downloaded yet.`,
+  wmDownload: 'Download data for the terrain centre',
+  wmLoading: 'Loading weather data…',
+  wmLegendMin: (v) => `${v.toFixed(0)} kWh/m²`,
+  wmLegendMax: (v) => `${v.toFixed(0)} kWh/m²`,
+  wmNote: (y, o) => `Annual irradiation from ${y} weather: direct light shaded by terrain hour by hour + diffuse x sky visibility. Open sky: ${o.toFixed(0)} kWh/m². Scale: 2nd-98th percentile of the terrain.`,
+  wmYearTypical: 'the typical year',
+  yearTypical: (n) => `Typical year (from ${n} cached years)`,
+  typicalNeed: (n) => `A typical year needs at least 2 downloaded years of this cell (have: ${n}). Download more years below.`,
+  typicalInfo: (y) => `Typical year: every month is the real month closest to the median (years: ${y.join(', ')}). Days keep their true shape.`,
+  dlgTitleTypical: (c) => `Typical year · cell ${c}`,
+  multiTitle: 'Several years of this cell',
+  multiFrom: 'From year',
+  multiTo: 'To year',
+  multiDownload: (n) => `Download missing years (${n} × about 0.3 MB)`,
+  multiCached: (l) => `Cached: ${l}`,
+  multiNone: 'No years downloaded for this cell',
+  cmpTitle: 'Year comparison',
+  cmpGhi: 'Annual irradiation (kWh/m²)',
+  cmpMonthly: 'Monthly irradiation, each year separately (kWh/m²)',
+  cmpPv: 'Annual array yield (kWh)',
+  cmpYear: 'Year',
+  cmpCloud: 'Cloud',
+  cmpTemp: 'Temp.',
+  ptTitle: (y) => `Real year ${y} vs ideal sky`,
+  ptMissing: 'No weather data downloaded for this point. Download it in the "Irradiance data" section.',
+  ptMonthlyIrr: 'Horizontal irradiation at the point (kWh/m²)',
+  ptMonthlySun: 'Sunshine hours per day: real vs ideal',
+  ptDayIrr: (d) => `Day ${d}: irradiance at the point (W/m²)`,
+  ptStatDirectReal: 'Direct, real',
+  ptStatDirectIdeal: 'Direct, ideal sky',
+  ptStatLoss: 'Lost to clouds and haze',
+  ptStatDiffuse: 'Diffuse (visible sky)',
+  ptStatSun: 'Sunshine hours per year',
+  ptStatSvf: 'Sky visibility (horizon)',
+  ptNote: 'Every hour keeps its own real irradiance, so a sunny morning and a cloudy afternoon are not averaged. The data grid is 9-25 km: local fog and ridge clouds may be underestimated.',
+  ptDirectReal: 'Direct (real)',
+  ptDirectIdeal: 'Direct (ideal)',
+  ptDiffuseReal: 'Diffuse (real)',
+  ptCloud: 'Cloud cover [%/10]',
+  sectionTitle: 'Irradiance data',
+  locPoint: 'selected point',
+  locTerrain: 'terrain centre',
+  locView: 'view centre',
+  locLabel: (src, c) => `Weather for: ${src} (${c})`,
+  missingMsg: (y, n) => `No downloaded data for ${y} (cells of about 11 km: ${n}). Ideal sky is used until it is downloaded.`,
+  downloadBtn: (n) => `Download from Open-Meteo (${n} × about 0.3 MB)`,
+  pvBadge: (y) => `Yield from ${y} weather data`,
+  pvBadgeMissing: 'No weather data for this location — ideal sky is used',
+  downloadForLocation: (y) => `Download ${y} weather for this location`,
+  mapLegend: 'On the map: outlines of 11 × 11 km cells with downloaded weather (bright = active).',
   title: 'Simulation input data',
   modeIdeal: 'Ideal sky',
   modeWeather: 'Real year',
-  modeHint: 'Real year: hourly irradiance, cloud cover, temperature and wind from Open-Meteo (ERA5). Data is stored in the browser cache, so other points inside the same 1 × 1 km cell cause no requests.',
+  modeHint: 'Real year: hourly irradiance, cloud cover, temperature and wind from Open-Meteo (ERA5). Data is stored in the browser cache, so other points inside the same 11 × 11 km cell cause no requests.',
   year: 'Data year',
   source: 'Source model',
   sourceDefault: 'Default (best available)',
@@ -200,7 +356,7 @@ const EN: WeatherTexts = {
   statusError: (m) => `Download failed: ${m}`,
   retry: 'Retry',
   openCharts: 'Weather & charts',
-  cacheNote: 'Cache: one 1 × 1 km cell = one year of data (about 0.3 MB).',
+  cacheNote: 'Cache: one 11 × 11 km cell = one year of data (about 0.3 MB).',
   cacheSize: (mb) => `Weather cache: ${mb} MB`,
   cacheClear: 'Clear weather cache',
   importFile: 'Load weather file (JSON)',

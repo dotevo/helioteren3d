@@ -24,6 +24,8 @@ import type {
   SolarPanelArrayAnalysis,
 } from '../types/solar';
 import { formatCoord } from '../utils/geo';
+import type { PointWeatherAnalysis } from '../utils/weatherPoint';
+import { PointWeatherCompare } from './PointWeatherCompare';
 import {
   formatDayOfYear,
   formatHourToHHMM,
@@ -32,6 +34,9 @@ import {
 
 interface PointSolarPanelProps {
   analysis: SelectedPointAnalysis | null;
+  /** Real-year comparison for the point (null = no weather data for its cell). */
+  weatherAnalysis?: PointWeatherAnalysis | null;
+  weatherMissingHint?: boolean;
   pvAnalyses: SolarPanelArrayAnalysis[];
   baselinePvAnalyses?: SolarPanelArrayAnalysis[];
   comparisonSummary?: PvComparisonSummary | null;
@@ -146,6 +151,8 @@ function readInitialPanelWidth(): number {
 
 export function PointSolarPanel({
   analysis,
+  weatherAnalysis = null,
+  weatherMissingHint = false,
   pvAnalyses,
   baselinePvAnalyses = [],
   comparisonSummary = null,
@@ -1499,6 +1506,8 @@ export function PointSolarPanel({
               ))}
             </svg>
           </div>
+
+          <PointWeatherCompare locale={locale} analysis={weatherAnalysis} showMissingHint={weatherMissingHint} />
 
           {/* Monthly Sun Hours Bar Chart */}
           <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5">

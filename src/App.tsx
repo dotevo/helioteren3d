@@ -31,9 +31,13 @@ import {
   monthDayToDayOfYear,
 } from './utils/solarMath';
 import { getPanelRegistryVersion, usePanelRegistry } from './utils/panelRegistry';
+import type { WeatherLocation } from './components/WeatherSection';
 import { analyzeSolarPanelArrayWeather } from './utils/weatherPv';
-import { peekWeather, requestWeather, useWeatherVersion } from './utils/weatherStore';
-import { DEFAULT_WEATHER_SETTINGS, type WeatherSettings } from './utils/weatherSettings';
+import { weatherCell } from './utils/weatherData';
+import { buildWeatherMapInput } from './utils/weatherMap';
+import { analyzePointWeather } from './utils/weatherPoint';
+import { peekWeather, requestWeather, useCachedWeatherCells, useWeatherVersion } from './utils/weatherStore';
+import { loadWeatherSettings, saveWeatherSettings, type WeatherSettings } from './utils/weatherSettings';
 import { Download, X } from 'lucide-react';
 import { ProgressBar } from './components/ProgressBar';
 import { cacheClear, cacheUsageBytes } from './utils/persistentCache';
@@ -175,8 +179,21 @@ export default function App() {
     mountPreset: 'open',
     groundAlbedoMode: 'auto',
   });
-  const [weatherSettings, setWeatherSettings] = useState<WeatherSettings>(DEFAULT_WEATHER_SETTINGS);
+  const [weatherSettings, setWeatherSettings] = useState<WeatherSettings>(loadWeatherSettings);
+  useEffect(() => saveWeatherSettings(weatherSettings), [weatherSettings]);
   const weatherVersion = useWeatherVersion();
+  const cachedWeatherCells = useCachedWeatherCells();
+  const weatherCellOutlines = useMemo(
+    () =>
+      cachedWeatherCells.map((c) => ({
+        lat0: c.lat0,
+        lat1: c.lat1,
+        lon0: c.lon0,
+        lon1: c.lon1,
+        active: c.year === weatherSettings.year && c.model === weatherSettings.model,
+      })),
+    [cachedWeatherCells, weatherSettings.year, weatherSettings.model]
+  );
 
   // Frozen Baseline Comparison State (auto-captured on gizmo/slider grab or pinned manually)
   const [baselinePvArrays, setBaselinePvArrays] = useState<SolarPanelArray[] | null>(null);
@@ -568,6 +585,57 @@ export default function App() {
     );
   }, [terrain, selectedPoint, heightOffsetMeters, dayOfYear, hour, cachedHorizon]);
 
+  // Where the historical weather is taken from: selected point > terrain centre > view centre.
+  const weatherLocation = useMemo<WeatherLocation>(() => {
+    if (selectedPoint) {
+      const ll = mercatorToLatLon(selectedPoint.mercX, selectedPoint.mercY);
+      return { lat: ll.lat, lon: ll.lon, source: 'point' };
+    }
+    if (terrain) return { lat: terrain.centerLat, lon: terrain.centerLon, source: 'terrain' };
+    return { lat: cameraState.lat, lon: cameraState.lon, source: 'view' };
+  }, [selectedPoint, terrain, cameraState.lat, cameraState.lon]);
+
+  // Real-weather irradiation map: data of the cell at the terrain centre (cache lookup only).
+  const [weatherMapInfo, setWeatherMapInfo] = useState<{ minKwh: number; maxKwh: number; openSkyKwh: number } | null>(null);
+  const terrainWeatherEntry = terrain
+    ? peekWeather(terrain.centerLat, terrain.centerLon, weatherSettings.year, weatherSettings.model)
+    : undefined;
+  useEffect(() => {
+    if (terrain && solarOverlayMode === 'weather') {
+      requestWeather(terrain.centerLat, terrain.centerLon, weatherSettings.year, weatherSettings.model, false);
+    }
+  }, [terrain, solarOverlayMode, weatherSettings.year, weatherSettings.model, weatherVersion]);
+  const terrainWeatherPrepared = terrainWeatherEntry?.status === 'ready' ? terrainWeatherEntry.prepared : undefined;
+  const weatherMapInput = useMemo(
+    () =>
+      terrainWeatherPrepared && terrainWeatherEntry
+        ? buildWeatherMapInput(
+            terrainWeatherPrepared,
+            `${terrainWeatherEntry.cell.key}|${terrainWeatherEntry.year}|${terrainWeatherEntry.model}|${terrainWeatherPrepared.data.typicalOf?.join('-') ?? ''}`
+          )
+        : null,
+    [terrainWeatherPrepared] // eslint-disable-line react-hooks/exhaustive-deps
+  );
+
+  // Real-year comparison for the selected point (cache lookup only; download starts in the weather section).
+  const pointWeatherEntry =
+    selectedPoint && (weatherVersion >= 0)
+      ? peekWeather(
+          mercatorToLatLon(selectedPoint.mercX, selectedPoint.mercY).lat,
+          mercatorToLatLon(selectedPoint.mercX, selectedPoint.mercY).lon,
+          weatherSettings.year,
+          weatherSettings.model
+        )
+      : undefined;
+  const pointWeatherPrepared = pointWeatherEntry?.status === 'ready' ? pointWeatherEntry.prepared : undefined;
+  const pointWeather = useMemo(
+    () =>
+      pointAnalysis && pointWeatherPrepared
+        ? analyzePointWeather(pointAnalysis.horizonAnglesRad, pointWeatherPrepared, dayOfYear)
+        : null,
+    [pointAnalysis?.horizonAnglesRad, pointWeatherPrepared, dayOfYear] // eslint-disable-line react-hooks/exhaustive-deps
+  );
+
   const getCachedPvAnalysis = useCallback(
     (
       dataset: TerrainDataset,
@@ -581,7 +649,7 @@ export default function App() {
       }
       const wKey =
         weatherEntry?.status === 'ready'
-          ? `w:${weatherEntry.cell.key}:${weatherEntry.year}:${weatherEntry.model}`
+          ? `w:${weatherEntry.cell.key}:${weatherEntry.year}:${weatherEntry.model}:${weatherEntry.prepared?.data.typicalOf?.join('-') ?? ''}`
           : 'ideal';
       const cacheKey = `${dataset.id}:${doy}:${activeHr.toFixed(3)}:${getPanelRegistryVersion()}:${wKey}`;
       const cached = pvAnalysisCacheRef.current.get(arr);
@@ -598,7 +666,8 @@ export default function App() {
     [weatherSettings]
   );
 
-  // Real-year weather: request (cache first, network second) the 1 km cell of every placed array.
+  // Real-year weather: look the 1 km cell of every placed array up in the browser cache (no network here;
+  // downloads are started explicitly from the "Irradiance data" section).
   useEffect(() => {
     if (weatherSettings.mode !== 'weather') return;
     for (const arr of [...pvArrays, ...(baselinePvArrays ?? [])]) {
@@ -714,6 +783,9 @@ export default function App() {
           isAdjustingPv={isAdjustingPv}
           onAnnualBakeProgress={setAnnualBakeProgress}
           areaBounds={calcArea}
+          weatherCells={weatherCellOutlines}
+          weatherMapInput={solarOverlayMode === 'weather' ? weatherMapInput : null}
+          onWeatherMapInfo={setWeatherMapInfo}
           isDrawingArea={isDrawingArea}
           onAreaDrawn={handleAreaDrawn}
           onCancelDrawArea={handleCancelDrawArea}
@@ -774,6 +846,13 @@ export default function App() {
           isPlacingPv={isPlacingPv}
           pvDraft={pvDraft}
           weatherSettings={weatherSettings}
+          weatherLocation={weatherLocation}
+          weatherMapStatus={terrainWeatherEntry?.status ?? 'loading'}
+          weatherMapInfo={weatherMapInfo}
+          terrainWeatherCell={terrain ? weatherCell(terrain.centerLat, terrain.centerLon) : null}
+          onDownloadTerrainWeather={() => {
+            if (terrain) requestWeather(terrain.centerLat, terrain.centerLon, weatherSettings.year, weatherSettings.model, true);
+          }}
           onChangeWeatherSettings={(patch) => setWeatherSettings((prev) => ({ ...prev, ...patch }))}
           onTogglePlaceGhost={handleTogglePlaceGhost}
           onUpdatePvDraft={(patch) => setPvDraft((prev) => ({ ...prev, ...patch }))}
@@ -851,6 +930,8 @@ export default function App() {
           compact={isCompact}
           hidden={isCompact && !controlsCollapsed}
           analysis={pointAnalysis}
+          weatherAnalysis={pointWeather}
+          weatherMissingHint={weatherSettings.mode === 'weather' && !pointWeather && pointWeatherEntry?.status !== 'loading'}
           pvAnalyses={pvAnalyses}
           baselinePvAnalyses={baselinePvAnalyses}
           comparisonSummary={pvComparisonSummary}

@@ -47,4 +47,4 @@ OSM tiles and Nominatim have usage policies intended for light, interactive
 traffic. For heavier use, switch to a dedicated tile provider by editing the
 URLs in `src/utils/remoteTiles.ts`.
 
-- **Real-year weather mode**: hourly Open-Meteo data cached per 1 km cell in the browser, cloud/temperature charts, configurable module heating for canopy vs roof mounting (see `docs/PANELS.md`).
+- **Real-year weather mode**: hourly Open-Meteo data cached per 11 km cell in the browser, cloud/temperature charts, configurable module heating for canopy vs roof mounting (see `docs/PANELS.md`).

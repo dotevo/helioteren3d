@@ -123,6 +123,11 @@ export function analyzeSolarPanelArrayWeather(
   let poaSumWh = 0;
   let ghiSumWh = 0;
   let maxTcell = -Infinity;
+  // Temperature of the source grid cell refers to its own mean elevation: correct to the site (6.5 K/km).
+  const lapseCorrectionC =
+    w.elevation !== null && Number.isFinite(w.elevation) && Number.isFinite(groundElevation)
+      ? Math.max(-12, Math.min(12, ((w.elevation - groundElevation) * 6.5) / 1000))
+      : 0;
   let tAmbSum = 0;
   let tAmbN = 0;
   let cloudSum = 0;
@@ -142,7 +147,7 @@ export function analyzeSolarPanelArrayWeather(
     const tAmbBase = Number.isFinite(tRaw)
       ? tRaw
       : ambientTempClimatologyC(array.lat, groundElevation, 1 + Math.floor(i / 24), bin + 0.5);
-    const tAmb = tAmbBase + tempOffset;
+    const tAmb = tAmbBase + tempOffset + lapseCorrectionC;
     tAmbSum += tAmb;
     tAmbN++;
     if (Number.isFinite(w.cloud[i])) {

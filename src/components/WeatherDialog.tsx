@@ -14,6 +14,9 @@ import { MountControls } from './MountControls';
 interface WeatherDialogProps {
   locale: Locale;
   prepared: PreparedWeather;
+  /** Every cached real year of this cell (for the year comparison). */
+  compareYears?: PreparedWeather[];
+  typicalOf?: number[];
   cellLabel: string;
   terrain: TerrainDataset | null;
   array: SolarPanelArray | null;
@@ -214,6 +217,8 @@ function Stat({ label, value }: { label: string; value: string }) {
 export function WeatherDialog({
   locale,
   prepared: pw,
+  compareYears = [],
+  typicalOf,
   cellLabel,
   terrain,
   array,
@@ -269,6 +274,14 @@ export function WeatherDialog({
     return { cell: s.map((v, m) => (c[m] ? v / c[m] : 0)), air: a.map((v, m) => (c[m] ? v / c[m] : 0)) };
   }, [pv, pw, w]);
 
+  const yearCmp = useMemo(() => {
+    return compareYears.map((p) => {
+      const st = computeStats(p);
+      const pvYear = terrain && deferredArray ? analyzeSolarPanelArrayWeather(terrain, deferredArray, p, 172, 12).annualKwh : null;
+      return { year: p.data.year, st, pvYear };
+    });
+  }, [compareYears, terrain, deferredArray]);
+
   const mIdx = months.map((_, i) => i + 1);
   const det = pv?.real.weather;
   const diffPct = pv && pv.ideal.annualKwh > 0 ? (pv.real.annualKwh / pv.ideal.annualKwh - 1) * 100 : 0;
@@ -290,7 +303,7 @@ export function WeatherDialog({
       className="fixed inset-0 z-[100] flex items-stretch sm:items-center justify-center bg-slate-900/50 p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
-      aria-label={tx.dlgTitle(cellLabel, w.year)}
+      aria-label={typicalOf ? tx.dlgTitleTypical(cellLabel) : tx.dlgTitle(cellLabel, w.year)}
       onPointerDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -298,7 +311,7 @@ export function WeatherDialog({
       <div className="w-full sm:max-w-5xl max-h-dvh sm:max-h-[92dvh] flex flex-col bg-slate-50 sm:rounded-2xl shadow-2xl overflow-hidden">
         <header className="flex items-start gap-3 px-4 py-3 bg-white border-b border-slate-200">
           <div className="min-w-0 flex-1">
-            <h2 className="text-base font-semibold text-slate-900 break-words">{tx.dlgTitle(cellLabel, w.year)}</h2>
+            <h2 className="text-base font-semibold text-slate-900 break-words">{typicalOf ? tx.dlgTitleTypical(cellLabel) : tx.dlgTitle(cellLabel, w.year)}</h2>
             <div className="text-[11px] text-slate-600 break-words">
               {w.source} {w.model ? `· ${w.model}` : ''} · {w.timezone}
             </div>
@@ -429,6 +442,65 @@ export function WeatherDialog({
               ]}
             />
           </section>
+
+          {yearCmp.length >= 2 && (
+            <section className="rounded-lg border border-slate-200 bg-white p-3 space-y-3">
+              <h3 className="text-xs font-semibold text-slate-900">{tx.cmpTitle}</h3>
+              <div className="grid gap-3 md:grid-cols-2">
+                <BarChart
+                  title={tx.cmpGhi}
+                  yLabel={tx.kwhM2}
+                  categories={yearCmp.map((y) => String(y.year))}
+                  series={[{ label: tx.statGhi, color: '#d97706', values: yearCmp.map((y) => y.st.annualGhi) }]}
+                />
+                <LineChart
+                  title={tx.cmpMonthly}
+                  xLabel={tx.month}
+                  yLabel={tx.kwhM2}
+                  yMin={0}
+                  series={yearCmp.map((y, k) => ({
+                    label: String(y.year),
+                    color: ['#0369a1', '#d97706', '#16a34a', '#dc2626', '#7c3aed', '#0891b2', '#ca8a04', '#be185d', '#475569', '#65a30d', '#ea580c', '#0f766e'][k % 12],
+                    points: y.st.monthGhi.map((v, m) => [m + 1, v] as [number, number]),
+                  }))}
+                />
+                {yearCmp.every((y) => y.pvYear !== null) && (
+                  <BarChart
+                    title={tx.cmpPv}
+                    yLabel={tx.kwh}
+                    categories={yearCmp.map((y) => String(y.year))}
+                    series={[{ label: tx.real, color: '#0369a1', values: yearCmp.map((y) => y.pvYear ?? 0) }]}
+                  />
+                )}
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-[11px] font-mono tabular-nums">
+                  <thead>
+                    <tr className="text-left text-slate-500">
+                      <th className="pr-3 font-normal">{tx.cmpYear}</th>
+                      <th className="pr-3 font-normal">GHI</th>
+                      <th className="pr-3 font-normal">{tx.cmpCloud}</th>
+                      <th className="pr-3 font-normal">{tx.cmpTemp}</th>
+                      <th className="pr-3 font-normal">{tx.statSun}</th>
+                      {yearCmp.every((y) => y.pvYear !== null) && <th className="font-normal">PV</th>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {yearCmp.map((y) => (
+                      <tr key={y.year} className="border-t border-slate-100">
+                        <td className="pr-3 font-semibold">{y.year}</td>
+                        <td className="pr-3">{y.st.annualGhi.toFixed(0)}</td>
+                        <td className="pr-3">{y.st.cloudMean.toFixed(0)} %</td>
+                        <td className="pr-3">{y.st.tMean.toFixed(1)} °C</td>
+                        <td className="pr-3">{y.st.sunHours} h</td>
+                        {y.pvYear !== null && <td>{y.pvYear.toFixed(0)} kWh</td>}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
 
           <HeatMap pw={pw} day={day} onPick={setDay} title={tx.chHeat} hint={tx.heatHint} />
 

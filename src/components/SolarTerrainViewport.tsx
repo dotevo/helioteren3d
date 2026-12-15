@@ -28,12 +28,22 @@ import {
   GpuSolarBaker,
   createHeightDataTexture,
 } from '../utils/gpuSolarCompute';
+import type { WeatherMapInput } from '../utils/weatherMap';
 import { getDailyBake, loadAnnualBake, putDailyBake, saveAnnualBake } from '../utils/bakeCache';
 import { getBasemapTileBlob } from '../utils/tileCache';
 import { getPanelModel } from '../utils/panelRegistry';
 import { isPointDirectlyLit, sampleTerrainElevation } from '../utils/solarMath';
 import type { PvDraftSettings } from './MapControlsPanel';
 import { SunCompassHud } from './SunCompassHud';
+
+export interface WeatherCellOutline {
+  lat0: number;
+  lat1: number;
+  lon0: number;
+  lon1: number;
+  /** Matches the year / model currently selected for the simulation. */
+  active: boolean;
+}
 
 export interface ViewportCameraState {
   lat: number;
@@ -86,6 +96,11 @@ interface SolarTerrainViewportProps {
   onAnnualBakeProgress?: (progress: BakeProgress) => void;
   /** Calculation area chosen by the user (null = use the visible map). */
   areaBounds: MercatorBounds | null;
+  /** Outlines of 1 km weather cells present in the browser cache (drawn lightly on the map). */
+  weatherCells?: WeatherCellOutline[];
+  /** Real-weather irradiation map input (overlay mode `weather`). */
+  weatherMapInput?: WeatherMapInput | null;
+  onWeatherMapInfo?: (info: { minKwh: number; maxKwh: number; openSkyKwh: number } | null) => void;
   isDrawingArea: boolean;
   onAreaDrawn: (bounds: MercatorBounds) => void;
   onCancelDrawArea: () => void;
@@ -162,6 +177,9 @@ uniform float uHasDailyTex;
 uniform float uHasAnnualTex;
 uniform sampler2D uDailySunTex;
 uniform sampler2D uAnnualSunTex;
+uniform float uHasWeatherTex;
+uniform sampler2D uWeatherSunTex;
+uniform vec2 uWeatherRange;
 
 uniform vec4 uViewBoundsMerc;
 uniform vec3 uSunDirENU;
@@ -267,7 +285,12 @@ void main() {
         float potH = max(1.0, d.b * 24.0);
         tVal = clamp(litH / potH, 0.0, 1.0);
         ready = true;
-      } else if (uSolarMode >= 1.5 && uHasAnnualTex > 0.5) {
+      } else if (uSolarMode >= 2.5 && uHasWeatherTex > 0.5) {
+        vec4 wv = texture2D(uWeatherSunTex, bakeUv);
+        float kwh = ((wv.r * 255.0 * 256.0 + wv.g * 255.0) / 65535.0) * 2500.0;
+        tVal = clamp((kwh - uWeatherRange.x) / max(1.0, uWeatherRange.y - uWeatherRange.x), 0.0, 1.0);
+        ready = true;
+      } else if (uSolarMode >= 1.5 && uSolarMode < 2.5 && uHasAnnualTex > 0.5) {
         vec4 a = texture2D(uAnnualSunTex, bakeUv);
         float annScaled = a.r * 255.0 * 256.0 + a.g * 255.0;
         float annH = (annScaled / 65535.0) * 4500.0;
@@ -487,9 +510,14 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
     /** Textures re-created from cached pixels (disposed when replaced). */
     dailyCachedTex: THREE.Texture | null;
     annualCachedTex: THREE.Texture | null;
+    weatherSunTex: THREE.Texture | null;
+    weatherKey: string | null;
+    weatherRange: [number, number];
+    weatherBakeCancel: number;
     requestRender: () => void;
     clearDraftArea: () => void;
     rebuildElevationPoints: () => void;
+    rebuildWeatherCells: () => void;
     rebuildPvArrays: () => void;
     rebuildPvGhost: () => void;
     updateSunBeacon: () => void;
@@ -575,22 +603,30 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
     controls.zoomSpeed = 1.15;
     controls.panSpeed = 1.05;
     controls.rotateSpeed = 0.75;
+    // Two-finger touch is handled below (pinch = zoom, twist = rotate, parallel drag = tilt);
+    // the built-in DOLLY_ROTATE mixed all three and felt inverted depending on the view angle.
+    controls.touches.TWO = -1 as unknown as THREE.TOUCH;
 
     const baker = new GpuSolarBaker(256);
     const tilesGroup = new THREE.Group();
     const pointsGroup = new THREE.Group();
     const markerGroup = new THREE.Group();
     const pvGroup = new THREE.Group();
+    const weatherCellsGroup = new THREE.Group();
     const pvGhostGroup = new THREE.Group();
     pvGhostGroup.visible = false;
     const sunBeaconGroup = new THREE.Group();
 
     scene.add(tilesGroup);
     scene.add(pointsGroup);
+    scene.add(weatherCellsGroup);
     scene.add(pvGroup);
     scene.add(pvGhostGroup);
     scene.add(markerGroup);
     scene.add(sunBeaconGroup);
+
+    const weatherLineMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.5 });
+    const weatherLineActiveMat = new THREE.LineBasicMaterial({ color: 0x0891b2, transparent: true, opacity: 0.95 });
 
     const pvCellTex = createSolarCellTexture();
 
@@ -1143,6 +1179,9 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
               uHasAnnualTex: { value: 0 },
               uDailySunTex: { value: dummyTex },
               uAnnualSunTex: { value: dummyTex },
+              uHasWeatherTex: { value: 0 },
+              uWeatherSunTex: { value: dummyTex },
+              uWeatherRange: { value: new THREE.Vector2(0, 1) },
               uSunDirENU: { value: new THREE.Vector3(0, -1, 0.5) },
               uShowLiveShadow: { value: 0 },
               uSolarMode: { value: 0 },
@@ -1259,7 +1298,7 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
       }
 
       const zoomOk = info.zoom >= minAnalysisZoom ? 1.0 : 0.0;
-      const modeInt = solarOverlayMode === 'daily' ? 1 : solarOverlayMode === 'annual' ? 2 : 0;
+      const modeInt = solarOverlayMode === 'daily' ? 1 : solarOverlayMode === 'annual' ? 2 : solarOverlayMode === 'weather' ? 3 : 0;
 
       for (const entry of tiles.values()) {
         const u = entry.material.uniforms;
@@ -1313,6 +1352,9 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
           if (eng.dailySunTex) u.uDailySunTex.value = eng.dailySunTex;
           u.uHasAnnualTex.value = eng.annualSunTex ? 1.0 : 0.0;
           if (eng.annualSunTex) u.uAnnualSunTex.value = eng.annualSunTex;
+          u.uHasWeatherTex.value = eng.weatherSunTex ? 1.0 : 0.0;
+          if (eng.weatherSunTex) u.uWeatherSunTex.value = eng.weatherSunTex;
+          u.uWeatherRange.value.set(eng.weatherRange[0], eng.weatherRange[1]);
         } else {
           u.uHasTerrain.value = 0.0;
         }
@@ -1420,6 +1462,45 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
         if (isSoftwareGl) afterDraw(done);
         else done();
       });
+    }
+
+    /** Light outlines of the cached 1 km weather cells, draped over the terrain. */
+    function rebuildWeatherCells() {
+      const eng = engineRef.current;
+      if (!eng) return;
+      while (weatherCellsGroup.children.length > 0) {
+        const child = weatherCellsGroup.children[0] as THREE.Line;
+        weatherCellsGroup.remove(child);
+        child.geometry.dispose();
+      }
+      const { terrain, verticalExaggeration, weatherCells } = propsRef.current;
+      if (!weatherCells || weatherCells.length === 0) {
+        requestRender();
+        return;
+      }
+      const SEG = 24;
+      const heightAt = (mx: number, my: number): number => {
+        if (!terrain) return 6;
+        const b = terrain.boundsMerc;
+        if (mx < b.minX || mx > b.maxX || my < b.minY || my > b.maxY) return 6;
+        return (sampleTerrainElevation(terrain, mx, my) - terrain.minElev) * verticalExaggeration + 14;
+      };
+      for (const cell of weatherCells) {
+        const pts: number[] = [];
+        const push = (lat: number, lon: number) => {
+          const m = latLonToMercator(lat, lon);
+          pts.push((m.x - eng.originMercX) * eng.originCosLat, heightAt(m.x, m.y), -(m.y - eng.originMercY) * eng.originCosLat);
+        };
+        for (let k = 0; k < SEG; k++) push(cell.lat0, cell.lon0 + ((cell.lon1 - cell.lon0) * k) / SEG);
+        for (let k = 0; k < SEG; k++) push(cell.lat0 + ((cell.lat1 - cell.lat0) * k) / SEG, cell.lon1);
+        for (let k = 0; k < SEG; k++) push(cell.lat1, cell.lon1 - ((cell.lon1 - cell.lon0) * k) / SEG);
+        for (let k = 0; k < SEG; k++) push(cell.lat1 - ((cell.lat1 - cell.lat0) * k) / SEG, cell.lon0);
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pts), 3));
+        const mat = cell.active ? weatherLineActiveMat : weatherLineMat;
+        weatherCellsGroup.add(new THREE.LineLoop(geo, mat));
+      }
+      requestRender();
     }
 
     function rebuildElevationPoints() {
@@ -1971,8 +2052,13 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
       annualBakeTerrainId: null,
       dailyCachedTex: null,
       annualCachedTex: null,
+      weatherSunTex: null,
+      weatherKey: null,
+      weatherRange: [0, 1],
+      weatherBakeCancel: 0,
       requestRender,
       rebuildElevationPoints,
+      rebuildWeatherCells,
       rebuildPvArrays,
       rebuildPvGhost,
       updateSunBeacon,
@@ -2022,6 +2108,89 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
       if (camNotifyTimer !== null) window.clearTimeout(camNotifyTimer);
       camNotifyTimer = window.setTimeout(notifyCamera, 50);
     });
+
+    // --- Two-finger gestures (touch) -------------------------------------------------------
+    const touchPts = new Map<number, { x: number; y: number }>();
+    let gesture: {
+      d0: number;
+      a0: number;
+      y0: number;
+      lastD: number;
+      lastA: number;
+      lastY: number;
+      mode: 'undecided' | 'pinch' | 'tilt';
+    } | null = null;
+
+    const twoTouchMetrics = () => {
+      const [p, q] = [...touchPts.values()];
+      return {
+        d: Math.hypot(q.x - p.x, q.y - p.y),
+        a: Math.atan2(q.y - p.y, q.x - p.x),
+        y: (p.y + q.y) / 2,
+      };
+    };
+    const wrapAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+
+    const applyOrbit = (dTheta: number, dPhi: number, radiusScale: number) => {
+      const offset = camera.position.clone().sub(controls.target);
+      const sph = new THREE.Spherical().setFromVector3(offset);
+      sph.theta += dTheta;
+      sph.phi = Math.max(controls.minPolarAngle, Math.min(controls.maxPolarAngle, sph.phi + dPhi));
+      sph.radius = Math.max(controls.minDistance, Math.min(controls.maxDistance, sph.radius * radiusScale));
+      offset.setFromSpherical(sph);
+      camera.position.copy(controls.target).add(offset);
+      camera.lookAt(controls.target);
+      controls.update();
+      requestRender();
+      notifyCamera();
+    };
+
+    const onTouchPointerDown = (e: PointerEvent) => {
+      if (e.pointerType !== 'touch') return;
+      touchPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (touchPts.size === 2 && !activeGizmoDrag && !areaDragStart && !propsRef.current.isDrawingArea) {
+        const m = twoTouchMetrics();
+        gesture = { d0: m.d, a0: m.a, y0: m.y, lastD: m.d, lastA: m.a, lastY: m.y, mode: 'undecided' };
+        pitchTarget = null;
+      }
+    };
+    const onTouchPointerMove = (e: PointerEvent) => {
+      if (e.pointerType !== 'touch' || !touchPts.has(e.pointerId)) return;
+      touchPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (!gesture || touchPts.size !== 2) return;
+      const m = twoTouchMetrics();
+      if (gesture.mode === 'undecided') {
+        const dAng = Math.abs(wrapAngle(m.a - gesture.a0));
+        const dScale = Math.abs(Math.log(Math.max(1, m.d) / Math.max(1, gesture.d0)));
+        const dY = Math.abs(m.y - gesture.y0);
+        if (dY > 14 && dAng < 0.12 && dScale < 0.08) gesture.mode = 'tilt';
+        else if (dAng > 0.12 || dScale > 0.08 || dY > 40) gesture.mode = 'pinch';
+        if (gesture.mode === 'undecided') return;
+        // Start from the decision point so the map does not jump.
+        gesture.lastD = gesture.d0;
+        gesture.lastA = gesture.a0;
+        gesture.lastY = gesture.y0;
+      }
+      if (gesture.mode === 'pinch') {
+        const ratio = Math.max(1, m.d) / Math.max(1, gesture.lastD);
+        // Twisting clockwise on screen turns the map clockwise = camera azimuth increases.
+        applyOrbit(wrapAngle(m.a - gesture.lastA), 0, 1 / ratio);
+      } else {
+        applyOrbit(0, -(m.y - gesture.lastY) * 0.006, 1);
+      }
+      gesture.lastD = m.d;
+      gesture.lastA = m.a;
+      gesture.lastY = m.y;
+    };
+    const onTouchPointerEnd = (e: PointerEvent) => {
+      if (e.pointerType !== 'touch') return;
+      touchPts.delete(e.pointerId);
+      if (touchPts.size < 2) gesture = null;
+    };
+    renderer.domElement.addEventListener('pointerdown', onTouchPointerDown);
+    renderer.domElement.addEventListener('pointermove', onTouchPointerMove);
+    renderer.domElement.addEventListener('pointerup', onTouchPointerEnd);
+    renderer.domElement.addEventListener('pointercancel', onTouchPointerEnd);
 
     const raycaster = new THREE.Raycaster();
     const pointerNdc = new THREE.Vector2();
@@ -2652,6 +2821,10 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('pointercancel', onPointerCancel);
+      renderer.domElement.removeEventListener('pointerdown', onTouchPointerDown);
+      renderer.domElement.removeEventListener('pointermove', onTouchPointerMove);
+      renderer.domElement.removeEventListener('pointerup', onTouchPointerEnd);
+      renderer.domElement.removeEventListener('pointercancel', onTouchPointerEnd);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
       renderer.domElement.removeEventListener('contextmenu', onContextMenu);
@@ -2749,6 +2922,9 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
       eng.dailyHoursGrid = null;
       eng.annualHoursGrid = null;
       eng.lastTerrainId = null;
+      eng.weatherSunTex?.dispose();
+      eng.weatherSunTex = null;
+      eng.weatherKey = null;
       eng.requestRender();
       return;
     }
@@ -2767,6 +2943,9 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
       eng.annualSunTex = null;
       eng.dailyHoursGrid = null;
       eng.annualHoursGrid = null;
+      eng.weatherSunTex?.dispose();
+      eng.weatherSunTex = null;
+      eng.weatherKey = null;
       eng.lastDayBaked = -1;
 
       for (const entry of eng.tiles.values()) {
@@ -2865,6 +3044,67 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
     eng.requestRender();
   }, [props.terrain, props.dayOfYear, props.solarOverlayMode]);
 
+  // Real-weather irradiation map: 12 monthly GPU passes + one pass for diffuse light and sky view.
+  useEffect(() => {
+    const eng = engineRef.current;
+    const { terrain, solarOverlayMode, weatherMapInput } = props;
+    if (!eng) return;
+    if (eng.weatherBakeCancel) {
+      cancelAnimationFrame(eng.weatherBakeCancel);
+      eng.weatherBakeCancel = 0;
+    }
+    if (solarOverlayMode !== 'weather' || !terrain || !eng.heightTex || !weatherMapInput) {
+      if (solarOverlayMode !== 'weather') props.onWeatherMapInfo?.(null);
+      return;
+    }
+    const key = `${terrain.id}|${weatherMapInput.key}`;
+    if (eng.weatherKey === key && eng.weatherSunTex) {
+      eng.requestRender();
+      return;
+    }
+    let step = 0;
+    const input = weatherMapInput;
+    const terrainId = terrain.id;
+    props.onAnnualBakeProgress?.({ active: true, step: 0, total: 13, stage: 'gpu' });
+    const run = () => {
+      const e = engineRef.current;
+      if (!e || e.lastTerrainId !== terrainId || !e.heightTex) {
+        props.onAnnualBakeProgress?.({ active: false, step: 0, total: 13, stage: 'gpu' });
+        return;
+      }
+      if (step < 12) {
+        e.baker.bakeWeatherMonthStep(e.renderer, terrain, e.heightTex, step, input.sunDirs[step], input.weights[step]);
+        GpuSolarBaker.finish(e.renderer);
+        step++;
+        props.onAnnualBakeProgress?.({ active: true, step, total: 13, stage: 'gpu' });
+        e.weatherBakeCancel = requestAnimationFrame(run);
+        return;
+      }
+      const baked = e.baker.bakeWeatherFinal(e.renderer, terrain, e.heightTex, 11, input.diffuseTotalKwh);
+      const grid = GpuSolarBaker.decodeWeatherGrid(baked.pixels, baked.size);
+      const vals = Array.from(grid).filter((v) => v > 1).sort((a, b) => a - b);
+      const lo = vals.length ? vals[Math.floor(vals.length * 0.02)] : 0;
+      const hi = vals.length ? vals[Math.min(vals.length - 1, Math.floor(vals.length * 0.98))] : 1;
+      e.weatherSunTex?.dispose();
+      e.weatherSunTex = GpuSolarBaker.textureFromPixels(baked.pixels.slice(), baked.size);
+      e.weatherRange = [lo, Math.max(lo + 1, hi)];
+      e.weatherKey = key;
+      e.weatherBakeCancel = 0;
+      props.onAnnualBakeProgress?.({ active: false, step: 13, total: 13, stage: 'gpu' });
+      props.onWeatherMapInfo?.({ minKwh: lo, maxKwh: Math.max(lo + 1, hi), openSkyKwh: input.openSkyGhiKwh });
+      e.requestRender();
+    };
+    eng.weatherBakeCancel = requestAnimationFrame(run);
+    return () => {
+      const e = engineRef.current;
+      if (e?.weatherBakeCancel) {
+        cancelAnimationFrame(e.weatherBakeCancel);
+        e.weatherBakeCancel = 0;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.terrain, props.solarOverlayMode, props.weatherMapInput]);
+
   // Calculation area changed from outside (drawn, cleared, loaded): refresh the outline.
   useEffect(() => {
     const eng = engineRef.current;
@@ -2872,6 +3112,13 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
     eng.clearDraftArea();
     eng.requestRender();
   }, [props.areaBounds, props.isDrawingArea]);
+
+  // Weather cells present in the browser cache: redraw when the list, the terrain or the exaggeration changes.
+  useEffect(() => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    eng.rebuildWeatherCells();
+  }, [props.weatherCells, props.terrain, props.verticalExaggeration]);
 
   // Rebuild elevation sample points
   useEffect(() => {

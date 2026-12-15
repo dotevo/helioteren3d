@@ -45,7 +45,9 @@ import {
 } from '../utils/panelRegistry';
 import { PanelModelDialog } from './PanelModelDialog';
 import type { MountPresetId } from '../utils/mounting';
-import { PvWeatherSection } from './PvWeatherSection';
+import { MountControls } from './MountControls';
+import { WeatherSection, type WeatherLocation } from './WeatherSection';
+import { weatherTexts } from '../i18n/weatherI18n';
 import type { WeatherSettings } from '../utils/weatherSettings';
 import { ProgressBar } from './ProgressBar';
 import { LOCATION_PRESETS } from './TopSolarBar';
@@ -122,6 +124,11 @@ interface MapControlsPanelProps {
   isPlacingPv: boolean;
   pvDraft: PvDraftSettings;
   weatherSettings: WeatherSettings;
+  weatherLocation: WeatherLocation;
+  weatherMapStatus: 'loading' | 'ready' | 'error' | 'missing';
+  weatherMapInfo: { minKwh: number; maxKwh: number; openSkyKwh: number } | null;
+  terrainWeatherCell: { lat: number; lon: number } | null;
+  onDownloadTerrainWeather: () => void;
   onChangeWeatherSettings: (patch: Partial<WeatherSettings>) => void;
   onTogglePlaceGhost: () => void;
   onUpdatePvDraft: (patch: Partial<PvDraftSettings>) => void;
@@ -193,6 +200,11 @@ export function MapControlsPanel({
   isPlacingPv,
   pvDraft,
   weatherSettings,
+  weatherLocation,
+  weatherMapStatus,
+  weatherMapInfo,
+  terrainWeatherCell,
+  onDownloadTerrainWeather,
   onChangeWeatherSettings,
   onTogglePlaceGhost,
   onUpdatePvDraft,
@@ -631,24 +643,23 @@ export function MapControlsPanel({
                 />
               )}
 
-              <PvWeatherSection
-                locale={locale}
-                settings={weatherSettings}
-                onChangeSettings={onChangeWeatherSettings}
-                mount={activePvParams}
-                onChangeMount={(patch) => {
-                  if (selectedArray) onPvSnapshotForStep?.(false);
-                  handlePvParamChange(patch);
-                }}
-                onAdjustStart={selectedArray ? onPvAdjustStart : undefined}
-                onAdjustEnd={selectedArray ? onPvAdjustEnd : undefined}
-                terrain={terrain}
-                array={selectedArray ?? null}
-                panelModelId={activePvParams.panelType}
-                panelParams={activePvParams.panelParams}
-                tempOffsetC={activePvParams.tempOffsetC ?? 0}
-                pvArrays={pvArrays}
-              />
+              <div className="space-y-1.5 rounded-lg border border-slate-200 bg-white/70 p-2">
+                <MountControls
+                  tx={weatherTexts(locale)}
+                  mount={activePvParams}
+                  onChange={(patch) => {
+                    if (selectedArray) onPvSnapshotForStep?.(false);
+                    handlePvParamChange(patch);
+                  }}
+                  onAdjustStart={selectedArray ? onPvAdjustStart : undefined}
+                  onAdjustEnd={selectedArray ? onPvAdjustEnd : undefined}
+                />
+                {weatherSettings.mode === 'weather' && (
+                  <p className="text-[10px] text-slate-600">
+                    {weatherTexts(locale).pvBadge(weatherSettings.year)}
+                  </p>
+                )}
+              </div>
 
               {/* Ground Surface Albedo (shown when bifacial panel type is selected) */}
               {(
@@ -1154,6 +1165,23 @@ export function MapControlsPanel({
 
         <div className="h-px bg-slate-100" />
 
+        {/* 2b. Irradiance data: ideal sky or a real (historical) year */}
+        <WeatherSection
+          locale={locale}
+          settings={weatherSettings}
+          onChangeSettings={onChangeWeatherSettings}
+          location={weatherLocation}
+          pvArrays={pvArrays}
+          terrain={terrain}
+          selectedArray={selectedArray}
+          onChangeMount={(patch) => {
+            if (selectedArray) onPvSnapshotForStep?.(false);
+            if (selectedArray) onUpdateSelectedArray(patch);
+          }}
+          onAdjustStart={selectedArray ? onPvAdjustStart : undefined}
+          onAdjustEnd={selectedArray ? onPvAdjustEnd : undefined}
+        />
+
         {/* 3. GPU Overlay Layers */}
         <section className="space-y-3">
           <div className="flex items-center justify-between">
@@ -1166,18 +1194,19 @@ export function MapControlsPanel({
               <Sun className="w-3.5 h-3.5 text-amber-500" />
               <span>{t.solarHeatmapTitle}</span>
             </div>
-            <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-lg">
+            <div className="grid grid-cols-4 gap-1 p-1 bg-slate-100 rounded-lg">
               {[
                 { id: 'none' as const, label: t.overlayNone },
                 { id: 'daily' as const, label: t.overlayDaily },
                 { id: 'annual' as const, label: t.overlayAnnual },
+                { id: 'weather' as const, label: weatherTexts(locale).overlayWeather },
               ].map((m) => (
                 <button
                   key={m.id}
                   type="button"
                   disabled={!terrain}
                   onClick={() => onChangeSolarOverlay(m.id)}
-                  className={`py-1.5 text-xs font-medium rounded-md transition-colors disabled:opacity-45 ${
+                  className={`py-1.5 text-[11px] font-medium rounded-md transition-colors disabled:opacity-45 ${
                     solarOverlayMode === m.id
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -1203,7 +1232,25 @@ export function MapControlsPanel({
                   }
                 />
               </div>
-            ) : terrain && solarOverlayMode !== 'none' ? (
+            ) : terrain && solarOverlayMode === 'weather' && weatherMapStatus === 'missing' ? (
+              <div className="space-y-1.5 rounded-md border border-amber-300 bg-amber-50 p-2">
+                <p className="text-[10px] text-amber-900 leading-snug">
+                  {weatherTexts(locale).wmMissing(
+                    weatherSettings.year === 0 ? weatherTexts(locale).wmYearTypical : String(weatherSettings.year),
+                    terrainWeatherCell ? `${terrainWeatherCell.lat.toFixed(2)}, ${terrainWeatherCell.lon.toFixed(2)}` : ''
+                  )}
+                </p>
+                <button
+                  type="button"
+                  onClick={onDownloadTerrainWeather}
+                  className="w-full min-h-7 px-2 py-1 text-[10px] font-semibold rounded-md bg-amber-600 text-white hover:bg-amber-700"
+                >
+                  {weatherTexts(locale).wmDownload}
+                </button>
+              </div>
+            ) : terrain && solarOverlayMode === 'weather' && weatherMapStatus === 'loading' ? (
+              <div className="text-[11px] text-slate-600">{weatherTexts(locale).wmLoading}</div>
+            ) : terrain && solarOverlayMode !== 'none' && solarOverlayMode !== 'weather' ? (
               <div className="text-[11px] font-mono text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md px-2.5 py-1">
                 {solarOverlayMode === 'daily' ? t.activeDailyBadge : t.activeAnnualBadge}
               </div>
@@ -1219,11 +1266,28 @@ export function MapControlsPanel({
                         'linear-gradient(90deg, #1d4ed8 0%, #06b6d4 25%, #22c55e 50%, #facc15 75%, #ef4444 100%)',
                     }}
                   />
-                  <div className="flex justify-between text-[10px] font-mono text-slate-500">
-                    <span>{solarOverlayMode === 'daily' ? t.dailyMinLabel : t.annualMinLabel}</span>
-                    <span>{solarOverlayMode === 'daily' ? t.dailyMidLabel : t.annualMidLabel}</span>
-                    <span>{solarOverlayMode === 'daily' ? t.dailyMaxLabel : t.annualMaxLabel}</span>
-                  </div>
+                  {solarOverlayMode === 'weather' ? (
+                    <>
+                      <div className="flex justify-between text-[10px] font-mono text-slate-500">
+                        <span>{weatherMapInfo ? weatherTexts(locale).wmLegendMin(weatherMapInfo.minKwh) : '…'}</span>
+                        <span>{weatherMapInfo ? weatherTexts(locale).wmLegendMax(weatherMapInfo.maxKwh) : '…'}</span>
+                      </div>
+                      {weatherMapInfo && (
+                        <p className="text-[10px] text-slate-500 leading-snug">
+                          {weatherTexts(locale).wmNote(
+                            weatherSettings.year === 0 ? weatherTexts(locale).wmYearTypical : String(weatherSettings.year),
+                            weatherMapInfo.openSkyKwh
+                          )}
+                        </p>
+                      )}
+                    </>
+                  ) : (
+                    <div className="flex justify-between text-[10px] font-mono text-slate-500">
+                      <span>{solarOverlayMode === 'daily' ? t.dailyMinLabel : t.annualMinLabel}</span>
+                      <span>{solarOverlayMode === 'daily' ? t.dailyMidLabel : t.annualMidLabel}</span>
+                      <span>{solarOverlayMode === 'daily' ? t.dailyMaxLabel : t.annualMaxLabel}</span>
+                    </div>
+                  )}
                 </div>
 
                 <label className="flex items-center justify-between gap-2 text-xs text-slate-700 cursor-pointer py-1">
