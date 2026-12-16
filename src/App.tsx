@@ -34,11 +34,14 @@ import { getPanelRegistryVersion, usePanelRegistry } from './utils/panelRegistry
 import type { WeatherLocation } from './components/WeatherSection';
 import { analyzeSolarPanelArrayWeather } from './utils/weatherPv';
 import { weatherCell } from './utils/weatherData';
+import { weatherTexts } from './i18n/weatherI18n';
 import { buildWeatherMapInput } from './utils/weatherMap';
 import { analyzePointWeather } from './utils/weatherPoint';
 import { peekWeather, requestWeather, useCachedWeatherCells, useWeatherVersion } from './utils/weatherStore';
 import { loadWeatherSettings, saveWeatherSettings, type WeatherSettings } from './utils/weatherSettings';
 import { Download, X } from 'lucide-react';
+import { ProjectSection } from './components/ProjectSection';
+import { exportProject, importProject } from './utils/projectFile';
 import { ProgressBar } from './components/ProgressBar';
 import { cacheClear, cacheUsageBytes } from './utils/persistentCache';
 import { COMPACT_QUERY, useIsCompact } from './utils/useMediaQuery';
@@ -636,6 +639,78 @@ export default function App() {
     [pointAnalysis?.horizonAnglesRad, pointWeatherPrepared, dayOfYear] // eslint-disable-line react-hooks/exhaustive-deps
   );
 
+  // ---- Project save / load (settings + PV + downloaded data) ----
+  const handleSaveProject = useCallback(
+    (opts: { includeWeather: boolean; includeDem: boolean }) =>
+      exportProject(
+        {
+          locale,
+          camera: cameraState,
+          resolutionMeters,
+          calcArea,
+          basemapStyle,
+          viewMode3D,
+          verticalExaggeration,
+          dayOfYear,
+          hour,
+          overlayOpacity,
+          selectedPoint,
+          heightOffsetMeters,
+          pvArrays,
+          pvDraft,
+          weatherSettings,
+          terrain,
+        },
+        opts
+      ),
+    [locale, cameraState, resolutionMeters, calcArea, basemapStyle, viewMode3D, verticalExaggeration, dayOfYear, hour, overlayOpacity, selectedPoint, heightOffsetMeters, pvArrays, pvDraft, weatherSettings, terrain]
+  );
+
+  const handleLoadProject = useCallback(async (text: string): Promise<string> => {
+    const p = await importProject(text);
+    const s = p.state;
+    if (s.locale === 'pl' || s.locale === 'en' || s.locale === 'eo') handleChangeLocale(s.locale);
+    setResolutionMeters(s.resolutionMeters);
+    setCalcArea(s.calcArea);
+    setBasemapStyle(s.basemapStyle);
+    setViewMode3D(s.viewMode3D);
+    setVerticalExaggeration(s.verticalExaggeration);
+    setDayOfYear(s.dayOfYear);
+    setHour(s.hour);
+    setIsPlaying(false);
+    setOverlayOpacity(s.overlayOpacity);
+    setHeightOffsetMeters(s.heightOffsetMeters);
+    setPvArrays(s.pvArrays);
+    setBaselinePvArrays(null);
+    setIsBaselinePinned(false);
+    setSelectedArrayId(null);
+    setMovingArrayId(null);
+    setIsPlacingPv(false);
+    pvCounterRef.current = s.pvArrays.length + 1;
+    if (Object.keys(s.pvDraft).length > 0) setPvDraft(s.pvDraft);
+    setWeatherSettings(s.weatherSettings);
+    setSelectedPoint(s.selectedPoint);
+    setCameraState(s.camera);
+    seqRef.current += 1;
+    setTargetRequest({ lat: s.camera.lat, lon: s.camera.lon, zoom: s.camera.zoom, seq: seqRef.current });
+    if (p.terrain) {
+      setTerrain(p.terrain);
+      setShowLiveShadow(true);
+      setSolarOverlayMode((prev) => (prev === 'none' || prev === 'weather' ? 'daily' : prev));
+    }
+    return weatherTexts(s.locale === 'en' || s.locale === 'eo' ? s.locale : 'pl').prjLoaded(
+      p.weatherFiles,
+      !!p.terrain,
+      p.arrays
+    );
+  }, [handleChangeLocale]);
+
+
+  // Historical weather switched off globally → the weather overlay makes no sense.
+  useEffect(() => {
+    if (weatherSettings.mode !== 'weather' && solarOverlayMode === 'weather') setSolarOverlayMode('none');
+  }, [weatherSettings.mode, solarOverlayMode]);
+
   const getCachedPvAnalysis = useCallback(
     (
       dataset: TerrainDataset,
@@ -658,7 +733,10 @@ export default function App() {
       }
       const analysis =
         weatherEntry?.status === 'ready' && weatherEntry.prepared
-          ? analyzeSolarPanelArrayWeather(dataset, arr, weatherEntry.prepared, doy, activeHr)
+          ? {
+              ...analyzeSolarPanelArrayWeather(dataset, arr, weatherEntry.prepared, doy, activeHr),
+              ideal: analyzeSolarPanelArray(dataset, arr, doy, activeHr),
+            }
           : analyzeSolarPanelArray(dataset, arr, doy, activeHr);
       pvAnalysisCacheRef.current.set(arr, { key: cacheKey, analysis });
       return analysis;
@@ -784,8 +862,9 @@ export default function App() {
           onAnnualBakeProgress={setAnnualBakeProgress}
           areaBounds={calcArea}
           weatherCells={weatherCellOutlines}
-          weatherMapInput={solarOverlayMode === 'weather' ? weatherMapInput : null}
+          weatherMapInput={solarOverlayMode === 'weather' && weatherSettings.mode === 'weather' ? weatherMapInput : null}
           onWeatherMapInfo={setWeatherMapInfo}
+          hoverWeatherLabel={weatherTexts(locale).hoverWeatherIrr}
           isDrawingArea={isDrawingArea}
           onAreaDrawn={handleAreaDrawn}
           onCancelDrawArea={handleCancelDrawArea}
@@ -845,6 +924,14 @@ export default function App() {
           movingArrayId={movingArrayId}
           isPlacingPv={isPlacingPv}
           pvDraft={pvDraft}
+          projectSlot={
+            <ProjectSection
+              locale={locale}
+              hasTerrain={!!terrain}
+              onSave={handleSaveProject}
+              onLoad={handleLoadProject}
+            />
+          }
           weatherSettings={weatherSettings}
           weatherLocation={weatherLocation}
           weatherMapStatus={terrainWeatherEntry?.status ?? 'loading'}
@@ -930,7 +1017,11 @@ export default function App() {
           compact={isCompact}
           hidden={isCompact && !controlsCollapsed}
           analysis={pointAnalysis}
-          weatherAnalysis={pointWeather}
+          weatherOn={weatherSettings.mode === 'weather'}
+          onToggleWeather={() =>
+            setWeatherSettings((prev) => ({ ...prev, mode: prev.mode === 'weather' ? 'ideal' : 'weather' }))
+          }
+          weatherAnalysis={weatherSettings.mode === 'weather' ? pointWeather : null}
           weatherMissingHint={weatherSettings.mode === 'weather' && !pointWeather && pointWeatherEntry?.status !== 'loading'}
           pvAnalyses={pvAnalyses}
           baselinePvAnalyses={baselinePvAnalyses}

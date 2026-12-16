@@ -693,3 +693,17 @@ export function buildTypicalYear(years: WeatherYear[]): WeatherYear {
     typicalOf: [...new Set(pick.map((k) => years[k].year))].sort((a, b) => a - b),
   };
 }
+
+/** Every cached real year (all cells / models) as `helioteren.weather/1` JSON texts — used by project export. */
+export async function exportCachedWeatherJson(): Promise<string[]> {
+  const keys = await cacheListKeys('weather');
+  const out: string[] = [];
+  for (const k of keys) {
+    if (!/^v2\|\d{4}\|/.test(k)) continue;
+    const hit = await cacheGet('weather', k);
+    if (!hit) continue;
+    const decoded = decodeWeather(hit.data);
+    if (decoded) out.push(weatherToJson(decoded));
+  }
+  return out;
+}

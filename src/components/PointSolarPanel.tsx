@@ -26,6 +26,8 @@ import type {
 import { formatCoord } from '../utils/geo';
 import type { PointWeatherAnalysis } from '../utils/weatherPoint';
 import { PointWeatherCompare } from './PointWeatherCompare';
+import { weatherTexts } from '../i18n/weatherI18n';
+import { buildPvCsv, buildPvReportHtml, downloadText, openPvReport } from '../utils/pvExport';
 import {
   formatDayOfYear,
   formatHourToHHMM,
@@ -37,6 +39,9 @@ interface PointSolarPanelProps {
   /** Real-year comparison for the point (null = no weather data for its cell). */
   weatherAnalysis?: PointWeatherAnalysis | null;
   weatherMissingHint?: boolean;
+  /** Global historical-weather switch (true = real-weather mode). */
+  weatherOn?: boolean;
+  onToggleWeather?: () => void;
   pvAnalyses: SolarPanelArrayAnalysis[];
   baselinePvAnalyses?: SolarPanelArrayAnalysis[];
   comparisonSummary?: PvComparisonSummary | null;
@@ -153,6 +158,8 @@ export function PointSolarPanel({
   analysis,
   weatherAnalysis = null,
   weatherMissingHint = false,
+  weatherOn = false,
+  onToggleWeather,
   pvAnalyses,
   baselinePvAnalyses = [],
   comparisonSummary = null,
@@ -336,6 +343,7 @@ export function PointSolarPanel({
 
   // PV Yield Tab View
   const renderPvContent = () => {
+    const wt = weatherTexts(locale);
     const hasBaseline = baselinePvAnalyses.length > 0 && pvAnalyses.length > 0;
     const baseById = new Map(baselinePvAnalyses.map((b) => [b.array.id, b]));
 
@@ -347,6 +355,24 @@ export function PointSolarPanel({
     const baseAnnualKwh = baselinePvAnalyses.reduce((acc, item) => acc + item.annualKwh, 0);
     const baseTodayKwh = baselinePvAnalyses.reduce((acc, item) => acc + item.todayKwh, 0);
     const baseInstantKw = baselinePvAnalyses.reduce((acc, item) => acc + item.currentKw, 0);
+
+    // Ideal (clear-sky) counterpart of every array — present only when a real-weather year drives the numbers.
+    const hasIdeal = pvAnalyses.length > 0 && pvAnalyses.every((item) => !!item.ideal);
+    const sumIdeal = (pick: (a: SolarPanelArrayAnalysis) => number) =>
+      pvAnalyses.reduce((acc, item) => acc + (item.ideal ? pick(item.ideal) : 0), 0);
+    const idealAnnualKwh = sumIdeal((a) => a.annualKwh);
+    const idealTodayKwh = sumIdeal((a) => a.todayKwh);
+    const idealDaily = DISPLAY_HOURS.map((hr) => sumIdeal((a) => a.todayHourlyKwh[hr] ?? 0));
+    const idealAnnualHourly = DISPLAY_HOURS.map((hr) => sumIdeal((a) => a.annualHourlyKwh[hr] ?? 0));
+    const idealMonthly = Array.from({ length: 12 }, (_, m) => sumIdeal((a) => a.monthlyKwh[m] ?? 0));
+    const idealMarker = (pct: number, label: string) =>
+      hasIdeal && pct > 0 ? (
+        <div
+          className="pointer-events-none absolute -inset-x-[1px] z-20 border-t-2 border-dashed border-amber-500"
+          style={{ bottom: `${Math.min(100, pct)}%` }}
+          title={label}
+        />
+      ) : null;
 
     const deltaAnnual = totalAnnualKwh - baseAnnualKwh;
     const deltaToday = totalTodayKwh - baseTodayKwh;
@@ -361,7 +387,8 @@ export function PointSolarPanel({
     const maxDailyHourKwh = Math.max(
       0.2,
       ...dailyHourlyTotals,
-      ...(hasBaseline ? baseDailyHourlyTotals : [0])
+      ...(hasBaseline ? baseDailyHourlyTotals : [0]),
+      ...(hasIdeal ? idealDaily : [0])
     );
     const activeDayHourTotal =
       pvAnalyses.reduce((acc, item) => acc + (item.todayHourlyKwh[focusHourBin] ?? 0), 0);
@@ -377,7 +404,8 @@ export function PointSolarPanel({
     const maxAnnualHourKwh = Math.max(
       1,
       ...annualHourlyTotals,
-      ...(hasBaseline ? baseAnnualHourlyTotals : [0])
+      ...(hasBaseline ? baseAnnualHourlyTotals : [0]),
+      ...(hasIdeal ? idealAnnualHourly : [0])
     );
     const activeAnnualHourTotal =
       pvAnalyses.reduce((acc, item) => acc + (item.annualHourlyKwh[focusHourBin] ?? 0), 0);
@@ -393,18 +421,46 @@ export function PointSolarPanel({
     const maxMonthKwh = Math.max(
       1,
       ...monthlyTotals,
-      ...(hasBaseline ? baseMonthlyTotals : [0])
+      ...(hasBaseline ? baseMonthlyTotals : [0]),
+      ...(hasIdeal ? idealMonthly : [0])
     );
     const activeMonthTotal = monthlyTotals[activeMonthIdx] ?? 0;
     const activeMonthBase = baseMonthlyTotals[activeMonthIdx] ?? 0;
 
     return (
       <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
-        {/* Clear-Sky Weather Exclusion Notice */}
-        <div className="bg-amber-50/80 border border-amber-200 rounded-xl px-3 py-2 text-[11px] text-amber-900 leading-relaxed flex items-start gap-2">
-          <SunMedium className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-          <span>{t.pvWeatherDisclaimer}</span>
-        </div>
+        {onToggleWeather && (
+          <button
+            type="button"
+            onClick={onToggleWeather}
+            title={wt.weatherSwitchTitle}
+            className={`w-full h-8 px-3 rounded-xl border text-xs font-semibold transition-colors ${
+              weatherOn
+                ? 'border-amber-300 bg-amber-100 text-amber-900'
+                : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            {weatherOn ? wt.weatherSwitchOn : wt.weatherSwitchOff}
+          </button>
+        )}
+        {hasIdeal ? (          <div className="bg-amber-50/80 border border-amber-200 rounded-xl px-3 py-2 text-[11px] text-amber-900 leading-relaxed space-y-1 tabular-nums">
+            <div className="flex items-start gap-2">
+              <SunMedium className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>{wt.pvRealVsIdealNote}</span>
+            </div>
+            <div className="flex flex-wrap gap-x-4 gap-y-0.5 font-mono text-[11px]">
+              <span>{wt.pvRealLabel}: <b>{totalAnnualKwh.toFixed(0)}</b> kWh/{wt.pvYearShort}</span>
+              <span>{wt.pvIdealLabel}: <b>{idealAnnualKwh.toFixed(0)}</b> kWh/{wt.pvYearShort}</span>
+              <span>{idealAnnualKwh > 0 ? `${((totalAnnualKwh / idealAnnualKwh) * 100).toFixed(0)}%` : '—'}</span>
+              <span>{wt.pvTodayShort}: {totalTodayKwh.toFixed(1)} / {idealTodayKwh.toFixed(1)} kWh</span>
+            </div>
+          </div>
+        ) : (
+          <div className="bg-amber-50/80 border border-amber-200 rounded-xl px-3 py-2 text-[11px] text-amber-900 leading-relaxed flex items-start gap-2">
+            <SunMedium className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <span>{t.pvWeatherDisclaimer}</span>
+          </div>
+        )}
 
         {pvAnalyses.length === 0 ? (
           <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-xs text-slate-600 leading-relaxed">
@@ -412,6 +468,22 @@ export function PointSolarPanel({
           </div>
         ) : (
           <>
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => downloadText(`helioteren-pv-${new Date().toISOString().slice(0, 10)}.csv`, buildPvCsv(pvAnalyses, locale), 'text/csv;charset=utf-8')}
+            className="h-8 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-800"
+          >
+            {wt.expCsv}
+          </button>
+          <button
+            type="button"
+            onClick={() => openPvReport(buildPvReportHtml(pvAnalyses, locale, wt.expTitle))}
+            className="h-8 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-800"
+          >
+            {wt.expReport}
+          </button>
+        </div>
             {/* Frozen Baseline Comparison Control / Live Seasonal Diff Strip */}
             {!hasBaseline ? (
               <button
@@ -673,6 +745,7 @@ export function PointSolarPanel({
                             style={{ bottom: `${basePct}%` }}
                           />
                         )}
+                        {idealMarker(((idealDaily[idx] ?? 0) / maxDailyHourKwh) * 100, `${wt.pvIdealLabel}: ${(idealDaily[idx] ?? 0).toFixed(2)} kWh`)}
                       </div>
 
                       <span
@@ -839,6 +912,7 @@ export function PointSolarPanel({
                             style={{ bottom: `${basePct}%` }}
                           />
                         )}
+                        {idealMarker(((idealAnnualHourly[idx] ?? 0) / maxAnnualHourKwh) * 100, `${wt.pvIdealLabel}: ${(idealAnnualHourly[idx] ?? 0).toFixed(0)} kWh`)}
                       </div>
 
                       <span
@@ -993,6 +1067,7 @@ export function PointSolarPanel({
                             style={{ bottom: `${basePct}%` }}
                           />
                         )}
+                        {idealMarker(((idealMonthly[mIdx] ?? 0) / maxMonthKwh) * 100, `${wt.pvIdealLabel}: ${(idealMonthly[mIdx] ?? 0).toFixed(0)} kWh`)}
                       </div>
 
                       <span

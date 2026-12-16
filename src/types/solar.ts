@@ -179,6 +179,8 @@ export interface SolarPanelArrayAnalysis {
   /** 'ideal' = clear-sky model, 'weather' = simulated from a real weather year. */
   dataSource?: 'ideal' | 'weather';
   weather?: PvWeatherDetails;
+  /** Clear-sky (ideal) result for the same array — attached when `dataSource === 'weather'`. */
+  ideal?: SolarPanelArrayAnalysis;
   todayKwh: number;
   todayDirectHours: number;
   currentKw: number;
@@ -197,6 +199,8 @@ export interface HoverSolarReadout {
   dailyLitHours: number | null;
   dailyPotHours: number | null;
   annualLitHours: number | null;
+  /** Annual irradiation [kWh/m2] from the real-weather map (null when that map is not shown). */
+  weatherKwh: number | null;
   liveLit: boolean | null;
 }
 

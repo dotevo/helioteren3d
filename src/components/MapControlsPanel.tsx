@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react';
+import { PvOptimize } from './PvOptimize';
+import { useRef, useState, type ReactNode } from 'react';
 import {
   ChevronDown,
   ChevronLeft,
@@ -70,6 +71,8 @@ export interface PvDraftSettings {
 }
 
 interface MapControlsPanelProps {
+  /** Project save/load block (rendered above the data sections). */
+  projectSlot?: ReactNode;
   /** Compact (phone/tablet) layout: bottom sheet instead of a left sidebar. */
   compact: boolean;
   collapsed: boolean;
@@ -179,6 +182,7 @@ export function MapControlsPanel({
   onClearArea,
   cachedTileCount,
   cacheUsageMb,
+  projectSlot,
   onClearCache,
   downloadError,
   onDownloadTerrain,
@@ -849,6 +853,16 @@ export function MapControlsPanel({
                 </div>
               )}
 
+              {selectedArray && terrain && (
+                <PvOptimize
+                  locale={locale}
+                  terrain={terrain}
+                  array={selectedArray}
+                  weatherSettings={weatherSettings}
+                  onApply={(patch) => onUpdateSelectedArray(patch)}
+                />
+              )}
+
               {/* Array List */}
               <div className="pt-1 border-t border-amber-200/80 space-y-1">
                 <div className="text-[11px] font-semibold text-slate-700">
@@ -1165,6 +1179,13 @@ export function MapControlsPanel({
 
         <div className="h-px bg-slate-100" />
 
+        {projectSlot && (
+          <>
+            {projectSlot}
+            <div className="h-px bg-slate-100" />
+          </>
+        )}
+
         {/* 2b. Irradiance data: ideal sky or a real (historical) year */}
         <WeatherSection
           locale={locale}
@@ -1199,7 +1220,9 @@ export function MapControlsPanel({
                 { id: 'none' as const, label: t.overlayNone },
                 { id: 'daily' as const, label: t.overlayDaily },
                 { id: 'annual' as const, label: t.overlayAnnual },
-                { id: 'weather' as const, label: weatherTexts(locale).overlayWeather },
+                ...(weatherSettings.mode === 'weather'
+                  ? [{ id: 'weather' as const, label: weatherTexts(locale).overlayWeather }]
+                  : []),
               ].map((m) => (
                 <button
                   key={m.id}

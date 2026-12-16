@@ -100,6 +100,8 @@ interface SolarTerrainViewportProps {
   weatherCells?: WeatherCellOutline[];
   /** Real-weather irradiation map input (overlay mode `weather`). */
   weatherMapInput?: WeatherMapInput | null;
+  /** Tooltip label of the weather map value. */
+  hoverWeatherLabel?: string;
   onWeatherMapInfo?: (info: { minKwh: number; maxKwh: number; openSkyKwh: number } | null) => void;
   isDrawingArea: boolean;
   onAreaDrawn: (bounds: MercatorBounds) => void;
@@ -511,6 +513,7 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
     dailyCachedTex: THREE.Texture | null;
     annualCachedTex: THREE.Texture | null;
     weatherSunTex: THREE.Texture | null;
+    weatherGrid: { size: number; kwh: Float32Array } | null;
     weatherKey: string | null;
     weatherRange: [number, number];
     weatherBakeCancel: number;
@@ -2053,6 +2056,7 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
       dailyCachedTex: null,
       annualCachedTex: null,
       weatherSunTex: null,
+      weatherGrid: null,
       weatherKey: null,
       weatherRange: [0, 1],
       weatherBakeCancel: 0,
@@ -2580,6 +2584,7 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
           dailyLitHours: null,
           dailyPotHours: null,
           annualLitHours: null,
+          weatherKwh: null,
           liveLit: null,
         });
         return;
@@ -2608,6 +2613,7 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
       let dailyLitHours: number | null = null;
       let dailyPotHours: number | null = null;
       let annualLitHours: number | null = null;
+      let weatherKwh: number | null = null;
 
       if (inCoreView) {
         let sampleMercX = hit.mercX;
@@ -2639,6 +2645,9 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
             demV
           );
         }
+        if (eng.weatherGrid && propsRef.current.solarOverlayMode === 'weather') {
+          weatherKwh = sampleBakedGrid(eng.weatherGrid.kwh, eng.weatherGrid.size, demU, demV);
+        }
         if (eng.annualHoursGrid) {
           annualLitHours = sampleBakedGrid(
             eng.annualHoursGrid.annualHours,
@@ -2660,6 +2669,7 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
         dailyLitHours,
         dailyPotHours,
         annualLitHours,
+        weatherKwh,
         liveLit,
       });
     };
@@ -3087,6 +3097,7 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
       const hi = vals.length ? vals[Math.min(vals.length - 1, Math.floor(vals.length * 0.98))] : 1;
       e.weatherSunTex?.dispose();
       e.weatherSunTex = GpuSolarBaker.textureFromPixels(baked.pixels.slice(), baked.size);
+      e.weatherGrid = { size: baked.size, kwh: grid };
       e.weatherRange = [lo, Math.max(lo + 1, hi)];
       e.weatherKey = key;
       e.weatherBakeCancel = 0;
@@ -3358,6 +3369,15 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
               <span className="font-mono font-semibold text-amber-300 tabular-nums">
                 {hoverInfo.dailyLitHours.toFixed(1)} h
                 {hoverInfo.dailyPotHours ? ` / ${hoverInfo.dailyPotHours.toFixed(1)} h` : ''}
+              </span>
+            </div>
+          )}
+
+          {hoverInfo.inCoreView && hoverInfo.weatherKwh !== null && (
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-slate-300">{props.hoverWeatherLabel ?? 'kWh/m²'}</span>
+              <span className="font-mono font-semibold text-sky-300 tabular-nums">
+                {Math.round(hoverInfo.weatherKwh)} kWh/m²
               </span>
             </div>
           )}

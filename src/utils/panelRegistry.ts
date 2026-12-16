@@ -160,3 +160,8 @@ export function downloadPanelModel(model: PanelModel): void {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+/** Custom (user-imported) panel models, e.g. for project export. */
+export function listUserPanelModels(): PanelModel[] {
+  return [...userModels];
+}

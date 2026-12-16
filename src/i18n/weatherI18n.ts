@@ -2,6 +2,33 @@ import type { Locale } from '../types/solar';
 import type { MountPresetId } from '../utils/mounting';
 
 export interface WeatherTexts {
+  optBtn: string;
+  optRunning: string;
+  optLockAz: string;
+  optApply: string;
+  optResult: (tilt: number, az: number, kwh: number, gainPct: number, weather: boolean) => string;
+  expCsv: string;
+  expReport: string;
+  expTitle: string;
+  pvRealVsIdealNote: string;
+  pvRealLabel: string;
+  pvIdealLabel: string;
+  pvYearShort: string;
+  pvTodayShort: string;
+  weatherSwitchOn: string;
+  weatherSwitchOff: string;
+  weatherSwitchTitle: string;
+  prjTitle: string;
+  prjHint: string;
+  prjSave: string;
+  prjLoad: string;
+  prjWorking: string;
+  prjSaved: (mb: string, cells: number, dem: boolean) => string;
+  prjLoaded: (cells: number, dem: boolean, arrays: number) => string;
+  prjError: (msg: string) => string;
+  prjIncludeWeather: string;
+  prjIncludeDem: string;
+  hoverWeatherIrr: string;
   overlayWeather: string;
   wmMissing: (year: string, cell: string) => string;
   wmDownload: string;
@@ -153,6 +180,34 @@ const MOUNT_EN: WeatherTexts['mountPresets'] = {
 };
 
 const PL: WeatherTexts = {
+  optBtn: 'Optymalizuj nachylenie i azymut',
+  optRunning: 'Szukam…',
+  optLockAz: 'Tylko nachylenie (azymut bez zmian)',
+  optApply: 'Zastosuj',
+  optResult: (t, a, k, g, w) =>
+    `Najlepsze: nachylenie ${t}°, azymut ${a}° (180° = południe) → ${k.toFixed(0)} kWh/rok (${g >= 0 ? '+' : ''}${g.toFixed(1)}% względem obecnych). Dane: ${w ? 'rzeczywista pogoda' : 'idealne niebo'}.`,
+  expCsv: 'Eksport CSV',
+  expReport: 'Raport (PDF / druk)',
+  expTitle: 'Raport PV – HelioTeren 3D',
+  pvRealVsIdealNote: 'Słupki = symulacja z prawdziwą pogodą. Przerywana linia = wariant idealny (czyste niebo) na tym samym wykresie.',
+  pvRealLabel: 'Rzeczywiste',
+  pvIdealLabel: 'Idealne',
+  pvYearShort: 'rok',
+  pvTodayShort: 'Dziś rz./ideal.',
+  weatherSwitchOn: 'Pogoda historyczna: włączona',
+  weatherSwitchOff: 'Pogoda historyczna: wyłączona',
+  weatherSwitchTitle: 'Globalnie włącza/wyłącza dane historyczne. Po wyłączeniu wszędzie pokazywane są tylko wyniki idealne.',
+  prjTitle: 'Projekt',
+  prjHint: 'Zapis całego projektu (ustawienia, panele PV, modele paneli) wraz z pobranymi danymi (teren, pogoda) do jednego pliku JSON.',
+  prjSave: 'Zapisz projekt (JSON)',
+  prjLoad: 'Wczytaj projekt (JSON)',
+  prjWorking: 'Przetwarzanie…',
+  prjSaved: (mb, cells, dem) => `Zapisano projekt (${mb} MB, kratek pogody: ${cells}${dem ? ', z terenem' : ''}).`,
+  prjLoaded: (cells, dem, arrays) => `Wczytano projekt: instalacji PV ${arrays}, kratek pogody ${cells}${dem ? ', teren' : ''}.`,
+  prjError: (m) => `Błąd projektu: ${m}`,
+  prjIncludeWeather: 'Dołącz pobrane dane pogodowe',
+  prjIncludeDem: 'Dołącz pobrany teren (DEM)',
+  hoverWeatherIrr: 'Napromienienie roczne (pogoda)',
   overlayWeather: 'Pogoda',
   wmMissing: (y, c) => `Mapa z rzeczywistą pogodą (${y}) wymaga danych dla środka terenu (kratka ${c}). Nie są jeszcze pobrane.`,
   wmDownload: 'Pobierz dane dla środka terenu',
@@ -288,6 +343,34 @@ const PL: WeatherTexts = {
 };
 
 const EN: WeatherTexts = {
+  optBtn: 'Optimise tilt & azimuth',
+  optRunning: 'Searching…',
+  optLockAz: 'Tilt only (keep azimuth)',
+  optApply: 'Apply',
+  optResult: (t, a, k, g, w) =>
+    `Best: tilt ${t}°, azimuth ${a}° (180° = south) → ${k.toFixed(0)} kWh/yr (${g >= 0 ? '+' : ''}${g.toFixed(1)}% vs current). Data: ${w ? 'real weather' : 'ideal sky'}.`,
+  expCsv: 'Export CSV',
+  expReport: 'Report (PDF / print)',
+  expTitle: 'PV report – HelioTeren 3D',
+  pvRealVsIdealNote: 'Bars = simulation with real weather. Dashed line = ideal (clear-sky) result on the same chart.',
+  pvRealLabel: 'Real',
+  pvIdealLabel: 'Ideal',
+  pvYearShort: 'yr',
+  pvTodayShort: 'Today real/ideal',
+  weatherSwitchOn: 'Historical weather: on',
+  weatherSwitchOff: 'Historical weather: off',
+  weatherSwitchTitle: 'Global switch for historical data. When off, only ideal results are shown everywhere.',
+  prjTitle: 'Project',
+  prjHint: 'Save the whole project (settings, PV arrays, panel models) together with downloaded data (terrain, weather) into one JSON file.',
+  prjSave: 'Save project (JSON)',
+  prjLoad: 'Load project (JSON)',
+  prjWorking: 'Working…',
+  prjSaved: (mb, cells, dem) => `Project saved (${mb} MB, weather cells: ${cells}${dem ? ', with terrain' : ''}).`,
+  prjLoaded: (cells, dem, arrays) => `Project loaded: ${arrays} PV arrays, ${cells} weather cells${dem ? ', terrain' : ''}.`,
+  prjError: (m) => `Project error: ${m}`,
+  prjIncludeWeather: 'Include downloaded weather data',
+  prjIncludeDem: 'Include downloaded terrain (DEM)',
+  hoverWeatherIrr: 'Annual irradiation (weather)',
   overlayWeather: 'Weather',
   wmMissing: (y, c) => `The real-weather map (${y}) needs data for the terrain centre (cell ${c}). It is not downloaded yet.`,
   wmDownload: 'Download data for the terrain centre',
