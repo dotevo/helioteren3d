@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   Clock,
@@ -27,7 +27,10 @@ import { formatCoord } from '../utils/geo';
 import type { PointWeatherAnalysis } from '../utils/weatherPoint';
 import { PointWeatherCompare } from './PointWeatherCompare';
 import { weatherTexts } from '../i18n/weatherI18n';
-import { buildPvCsv, buildPvReportHtml, downloadText, openPvReport } from '../utils/pvExport';
+import type { ReportExtras } from '../utils/pvExport';
+import type { StorageOptions } from '../utils/pvStorage';
+import { ReportControls } from './ReportControls';
+import { buildSunSectionHtml, type SunSectionData } from '../utils/pvExport';
 import {
   formatDayOfYear,
   formatHourToHHMM,
@@ -41,6 +44,8 @@ interface PointSolarPanelProps {
   weatherMissingHint?: boolean;
   /** Global historical-weather switch (true = real-weather mode). */
   weatherOn?: boolean;
+  getReportExtras?: (o: { orientation: boolean; storage: StorageOptions }) => Promise<ReportExtras>;
+  getSunData?: () => SunSectionData | null;
   onToggleWeather?: () => void;
   pvAnalyses: SolarPanelArrayAnalysis[];
   baselinePvAnalyses?: SolarPanelArrayAnalysis[];
@@ -159,6 +164,8 @@ export function PointSolarPanel({
   weatherAnalysis = null,
   weatherMissingHint = false,
   weatherOn = false,
+  getReportExtras,
+  getSunData,
   onToggleWeather,
   pvAnalyses,
   baselinePvAnalyses = [],
@@ -189,6 +196,17 @@ export function PointSolarPanel({
   const [panelWidth, setPanelWidth] = useState<number>(() => readInitialPanelWidth());
   const [isResizingPanel, setIsResizingPanel] = useState<boolean>(false);
   const [hoveredHourBin, setHoveredHourBin] = useState<number | null>(null);
+  const sunHtml = useMemo(() => {
+    if (!getSunData || pvAnalyses.length === 0) return '';
+    try {
+      const d = getSunData();
+      return d ? buildSunSectionHtml(d, locale) : '';
+    } catch {
+      return '';
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [getSunData, pvAnalyses, locale]);
+
   // Compact layout only: the sheet can be minimized to a small button to free the map.
   const [sheetOpen, setSheetOpen] = useState<boolean>(true);
   useEffect(() => {
@@ -468,22 +486,15 @@ export function PointSolarPanel({
           </div>
         ) : (
           <>
-        <div className="grid grid-cols-2 gap-1.5">
-          <button
-            type="button"
-            onClick={() => downloadText(`helioteren-pv-${new Date().toISOString().slice(0, 10)}.csv`, buildPvCsv(pvAnalyses, locale), 'text/csv;charset=utf-8')}
-            className="h-8 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-800"
-          >
-            {wt.expCsv}
-          </button>
-          <button
-            type="button"
-            onClick={() => openPvReport(buildPvReportHtml(pvAnalyses, locale, wt.expTitle))}
-            className="h-8 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-800"
-          >
-            {wt.expReport}
-          </button>
-        </div>
+        {sunHtml && (
+          <details className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5" data-testid="sun-section">
+            <summary className="cursor-pointer text-[11px] font-semibold text-slate-700">
+              {locale === 'pl' ? 'Słońce, teren i chmury (tabela co 15 min)' : 'Sun, terrain and clouds (15 min table)'}
+            </summary>
+            <div className="mt-1" dangerouslySetInnerHTML={{ __html: sunHtml }} />
+          </details>
+        )}
+        <ReportControls locale={locale} pvAnalyses={pvAnalyses} getReportExtras={getReportExtras} />
             {/* Frozen Baseline Comparison Control / Live Seasonal Diff Strip */}
             {!hasBaseline ? (
               <button

@@ -102,6 +102,8 @@ interface SolarTerrainViewportProps {
   weatherMapInput?: WeatherMapInput | null;
   /** Tooltip label of the weather map value. */
   hoverWeatherLabel?: string;
+  /** Registers a function that renders one frame and returns it as a JPEG data URL (for reports). */
+  registerCapture?: (fn: (() => string | null) | null) => void;
   onWeatherMapInfo?: (info: { minKwh: number; maxKwh: number; openSkyKwh: number } | null) => void;
   isDrawingArea: boolean;
   onAreaDrawn: (bounds: MercatorBounds) => void;
@@ -1381,6 +1383,16 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
 
       updateSunBeacon();
     }
+
+    propsRef.current.registerCapture?.(() => {
+      try {
+        camera.updateMatrixWorld();
+        renderer.render(scene, camera);
+        return renderer.domElement.toDataURL('image/jpeg', 0.88);
+      } catch {
+        return null;
+      }
+    });
 
     function requestRender() {
       if (renderBusy) {
@@ -2818,6 +2830,7 @@ export function SolarTerrainViewport(props: SolarTerrainViewportProps) {
     resizeObs.observe(container);
 
     return () => {
+      propsRef.current.registerCapture?.(null);
       resizeObs.disconnect();
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);

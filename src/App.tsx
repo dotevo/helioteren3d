@@ -40,6 +40,12 @@ import { analyzePointWeather } from './utils/weatherPoint';
 import { peekWeather, requestWeather, useCachedWeatherCells, useWeatherVersion } from './utils/weatherStore';
 import { loadWeatherSettings, saveWeatherSettings, type WeatherSettings } from './utils/weatherSettings';
 import { Download, X } from 'lucide-react';
+import type { ReportExtras, SunSectionData } from './utils/pvExport';
+import { computeArrayHorizon } from './utils/solarMath';
+import { computeSunGrid, dstShiftsByMonth } from './utils/pvSunMask';
+import { buildProductionDays, computeDecision, meanDayOf, type OrientationVariant, type StorageOptions } from './utils/pvStorage';
+import { optimizeArrayAngles } from './utils/pvOptimize';
+import { computeOrientationStudy, computeShading } from './utils/pvOrientation';
 import { ProjectSection } from './components/ProjectSection';
 import { exportProject, importProject } from './utils/projectFile';
 import { ProgressBar } from './components/ProgressBar';
@@ -767,6 +773,125 @@ export default function App() {
     return baselinePvArrays.map((arr) => getCachedPvAnalysis(terrain, arr, dayOfYear, hour));
   }, [terrain, baselinePvArrays, dayOfYear, hour, getCachedPvAnalysis, panelRegistryVersion, weatherVersion]);
 
+  // ---- Report extras: map snapshot + terrain horizon per array ----
+  const mapCaptureRef = useRef<(() => string | null) | null>(null);
+  const registerMapCapture = useCallback((fn: (() => string | null) | null) => {
+    mapCaptureRef.current = fn;
+  }, []);
+  const getReportExtras = useCallback(
+    async (o: { orientation: boolean; storage: StorageOptions }): Promise<ReportExtras> => {
+      const horizons: ReportExtras['horizons'] = [];
+      let orientation: ReportExtras['orientation'] = null;
+      const shading: NonNullable<ReportExtras['shading']> = [];
+      const mapImage = mapCaptureRef.current?.() ?? null;
+      if (terrain) {
+        const useWeather = weatherSettings.mode === 'weather';
+        for (const arr of pvArrays.slice(0, 6)) {
+          const h = computeArrayHorizon(terrain, arr);
+          horizons.push({ name: arr.name, lat: arr.lat, angles: h.horizonAnglesRad });
+          const a = getCachedPvAnalysis(terrain, arr, dayOfYear, hour);
+          shading.push(computeShading(terrain, arr, a?.annualKwh ?? 0, !!a?.ideal && useWeather));
+        }
+        if (o.orientation && pvArrays.length > 0) {
+          const arr = pvArrays.find((x) => x.id === selectedArrayId) ?? pvArrays[0];
+          const entry = useWeather ? peekWeather(arr.lat, arr.lon, weatherSettings.year, weatherSettings.model) : undefined;
+          orientation = await computeOrientationStudy(
+            terrain,
+            arr,
+            entry?.status === 'ready' && entry.prepared ? entry.prepared : null
+          );
+        }
+      }
+      let storage: ReportExtras['storage'] = null;
+      if (o.storage.enabled && terrain && pvArrays.length > 0) {
+        const first = pvArrays[0];
+        const entry =
+          weatherSettings.mode === 'weather'
+            ? peekWeather(first.lat, first.lon, weatherSettings.year, weatherSettings.model)
+            : undefined;
+        const prepared = entry?.status === 'ready' && entry.prepared ? entry.prepared : null;
+        const variantOf = (key: 'mine' | 'best', arrays: SolarPanelArray[]): OrientationVariant | null => {
+          const analyses = arrays.map((arr) => getCachedPvAnalysis(terrain, arr, dayOfYear, hour));
+          const days = buildProductionDays(analyses, arrays, terrain, prepared);
+          if (!days) return null;
+          const monthlyKwh = Array.from({ length: 12 }, (_, m) => analyses.reduce((acc, a) => acc + (a.monthlyKwh[m] ?? 0), 0));
+          return {
+            key,
+            arrays: analyses.map((a) => ({
+              name: a.array.name,
+              kwp: a.array.powerKwp,
+              tiltDeg: a.array.tiltDeg,
+              azimuthDeg: a.array.azimuthDeg,
+              annualKwh: a.annualKwh,
+            })),
+            annualKwh: analyses.reduce((acc, a) => acc + a.annualKwh, 0),
+            monthlyKwh,
+            days,
+          };
+        };
+        const mine = variantOf('mine', pvArrays);
+        if (mine) {
+          const variants = [mine];
+          const bestArrays: SolarPanelArray[] = [];
+          for (const arr of pvArrays) {
+            const r = await optimizeArrayAngles(terrain, arr, prepared, false);
+            bestArrays.push(r ? { ...arr, tiltDeg: r.tiltDeg, azimuthDeg: r.azimuthDeg } : arr);
+          }
+          const best = variantOf('best', bestArrays);
+          if (best) variants.push(best);
+          const baseKwp = pvArrays.reduce((acc, a) => acc + a.powerKwp, 0);
+          storage = computeDecision(variants, baseKwp, o.storage);
+        }
+      }
+      let sunGrid: ReportExtras['sunGrid'] = null;
+      let idealMeanDay: ReportExtras['idealMeanDay'] = null;
+      if (terrain && pvArrays.length > 0) {
+        const arr0 = pvArrays.find((x) => x.id === selectedArrayId) ?? pvArrays[0];
+        const entry0 =
+          weatherSettings.mode === 'weather'
+            ? peekWeather(arr0.lat, arr0.lon, weatherSettings.year, weatherSettings.model)
+            : undefined;
+        const prep0 = entry0?.status === 'ready' && entry0.prepared ? entry0.prepared : null;
+        const hz = computeArrayHorizon(terrain, arr0);
+        const shifts = prep0?.data.timezone ? dstShiftsByMonth(prep0.data.timezone, prep0.data.year > 0 ? prep0.data.year : 2025) : null;
+        sunGrid = computeSunGrid(arr0, hz.horizonAnglesRad, shifts);
+        if (prep0) {
+          const analyses = pvArrays.map((arr) => getCachedPvAnalysis(terrain, arr, dayOfYear, hour));
+          const idealDays = buildProductionDays(analyses.map((a) => a.ideal ?? a), pvArrays, terrain, null);
+          if (idealDays) idealMeanDay = meanDayOf(idealDays);
+        }
+      }
+      return { mapImage, horizons, orientation, shading, storage, sunGrid, idealMeanDay };
+    },
+    [terrain, pvArrays, weatherSettings, selectedArrayId, getCachedPvAnalysis, dayOfYear, hour]
+  );
+
+  const getSunData = useCallback((): SunSectionData | null => {
+    if (!terrain || pvArrays.length === 0) return null;
+    const arr0 = pvArrays.find((x) => x.id === selectedArrayId) ?? pvArrays[0];
+    const entry =
+      weatherSettings.mode === 'weather'
+        ? peekWeather(arr0.lat, arr0.lon, weatherSettings.year, weatherSettings.model)
+        : undefined;
+    const prep = entry?.status === 'ready' && entry.prepared ? entry.prepared : null;
+    const analyses = pvArrays.map((arr) => getCachedPvAnalysis(terrain, arr, dayOfYear, hour));
+    const days = buildProductionDays(analyses, pvArrays, terrain, prep);
+    if (!days) return null;
+    const hz = computeArrayHorizon(terrain, arr0);
+    const shifts = prep?.data.timezone ? dstShiftsByMonth(prep.data.timezone, prep.data.year > 0 ? prep.data.year : 2025) : null;
+    let idealMeanDay: number[][] | null = null;
+    if (prep) {
+      const idealDays = buildProductionDays(analyses.map((a) => a.ideal ?? a), pvArrays, terrain, null);
+      if (idealDays) idealMeanDay = meanDayOf(idealDays);
+    }
+    return {
+      meanDay: meanDayOf(days),
+      sunGrid: computeSunGrid(arr0, hz.horizonAnglesRad, shifts),
+      idealMeanDay,
+      horizon: { name: arr0.name, lat: arr0.lat, angles: hz.horizonAnglesRad },
+    };
+  }, [terrain, pvArrays, selectedArrayId, weatherSettings, getCachedPvAnalysis, dayOfYear, hour]);
+
   const pvComparisonSummary = useMemo<PvComparisonSummary | null>(() => {
     if (baselinePvAnalyses.length === 0 || pvAnalyses.length === 0) return null;
     const sumAnnual = (list: SolarPanelArrayAnalysis[]) =>
@@ -865,6 +990,7 @@ export default function App() {
           weatherMapInput={solarOverlayMode === 'weather' && weatherSettings.mode === 'weather' ? weatherMapInput : null}
           onWeatherMapInfo={setWeatherMapInfo}
           hoverWeatherLabel={weatherTexts(locale).hoverWeatherIrr}
+          registerCapture={registerMapCapture}
           isDrawingArea={isDrawingArea}
           onAreaDrawn={handleAreaDrawn}
           onCancelDrawArea={handleCancelDrawArea}
@@ -1017,6 +1143,8 @@ export default function App() {
           compact={isCompact}
           hidden={isCompact && !controlsCollapsed}
           analysis={pointAnalysis}
+          getReportExtras={getReportExtras}
+          getSunData={getSunData}
           weatherOn={weatherSettings.mode === 'weather'}
           onToggleWeather={() =>
             setWeatherSettings((prev) => ({ ...prev, mode: prev.mode === 'weather' ? 'ideal' : 'weather' }))
